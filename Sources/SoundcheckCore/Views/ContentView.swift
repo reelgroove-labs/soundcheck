@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Matches the real Trader's Little Helper's actual navigation: actions live
 /// in the menu bar (Format/Checksum/Torrent/Analysis/Tools — see
-/// AnoukTLHApp's `.commands`), not a persistent button sidebar. The sidebar
+/// SoundcheckApp's `.commands`), not a persistent button sidebar. The sidebar
 /// version was tried and repeatedly hit the same wall — on a 13" MacBook the
 /// button list either needed scrolling or ate most of the window — because
 /// unlike a menu, it always costs window space whether or not it's in use.

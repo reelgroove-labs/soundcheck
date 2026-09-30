@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "AnoukTLH",
+    name: "Soundcheck",
     platforms: [
         .macOS(.v14)
     ],
@@ -10,18 +10,18 @@ let package = Package(
         // Everything lives here so it can be reached from tests; the
         // executable below is just the @main entry point.
         .target(
-            name: "AnoukTLHCore",
-            path: "Sources/AnoukTLHCore"
+            name: "SoundcheckCore",
+            path: "Sources/SoundcheckCore"
         ),
         .executableTarget(
-            name: "AnoukTLH",
-            dependencies: ["AnoukTLHCore"],
-            path: "Sources/AnoukTLH"
+            name: "Soundcheck",
+            dependencies: ["SoundcheckCore"],
+            path: "Sources/Soundcheck"
         ),
         .testTarget(
-            name: "AnoukTLHCoreTests",
-            dependencies: ["AnoukTLHCore"],
-            path: "Tests/AnoukTLHCoreTests"
+            name: "SoundcheckCoreTests",
+            dependencies: ["SoundcheckCore"],
+            path: "Tests/SoundcheckCoreTests"
         )
     ]
 )

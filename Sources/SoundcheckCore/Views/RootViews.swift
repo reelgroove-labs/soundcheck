@@ -6,7 +6,7 @@ import SwiftUI
 /// Takes `appState` from the caller instead of owning a private @StateObject
 /// — the app-level menu bar (Format/Checksum/Torrent/Analysis/Tools) needs
 /// to reach the same live instance to trigger sheets and run actions, and
-/// that only works cleanly if AnoukTLHApp itself owns it and hands it down.
+/// that only works cleanly if SoundcheckApp itself owns it and hands it down.
 public struct RootView: View {
     @ObservedObject var appState: AppState
 

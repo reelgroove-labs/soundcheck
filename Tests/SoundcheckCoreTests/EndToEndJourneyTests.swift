@@ -1,5 +1,5 @@
 import XCTest
-@testable import AnoukTLHCore
+@testable import SoundcheckCore
 
 /// A manual-QA-style walkthrough of a realistic release-prep session,
 /// chaining the same service calls the UI buttons trigger, with real audio

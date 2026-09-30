@@ -1,6 +1,6 @@
 import XCTest
 import UniformTypeIdentifiers
-@testable import AnoukTLHCore
+@testable import SoundcheckCore
 
 /// The drop handler used to append to a shared array from several concurrent
 /// `loadItem` callbacks, which both raced and scrambled the order.

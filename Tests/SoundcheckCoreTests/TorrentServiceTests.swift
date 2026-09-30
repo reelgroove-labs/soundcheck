@@ -1,5 +1,5 @@
 import XCTest
-@testable import AnoukTLHCore
+@testable import SoundcheckCore
 
 @MainActor
 final class TorrentServiceTests: XCTestCase {
@@ -14,7 +14,7 @@ final class TorrentServiceTests: XCTestCase {
         try await TorrentService.createTorrent(
             target: payload,
             announceURLs: ["http://tracker.example/announce"],
-            comment: "AnoukTLH",
+            comment: "Soundcheck",
             isPrivate: true,
             outputURL: out,
             onLine: discardLog
@@ -23,7 +23,7 @@ final class TorrentServiceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
         let bencoded = try String(decoding: Data(contentsOf: out), as: UTF8.self)
         XCTAssertTrue(bencoded.contains("http://tracker.example/announce"))
-        XCTAssertTrue(bencoded.contains("AnoukTLH"), "the comment should be embedded")
+        XCTAssertTrue(bencoded.contains("Soundcheck"), "the comment should be embedded")
         XCTAssertTrue(bencoded.contains("private"), "the private flag should be embedded")
     }
 

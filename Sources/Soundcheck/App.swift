@@ -1,8 +1,8 @@
 import SwiftUI
-import AnoukTLHCore
+import SoundcheckCore
 
 @main
-struct AnoukTLHApp: App {
+struct SoundcheckApp: App {
     // Owned here, not inside RootView, so the menu-bar commands below can
     // reach the same live instance the window is showing.
     @StateObject private var appState = AppState()
@@ -10,7 +10,7 @@ struct AnoukTLHApp: App {
     private var disabled: Bool { appState.isBusy || appState.files.isEmpty }
 
     var body: some Scene {
-        WindowGroup("AnoukTLH") {
+        WindowGroup("Soundcheck") {
             RootView(appState: appState)
         }
         // contentMinSize, not contentSize: the latter pins the window to the
@@ -26,7 +26,7 @@ struct AnoukTLHApp: App {
             // copyright string) — this swaps in one that actually says what
             // the app does and which external tools it wraps.
             CommandGroup(replacing: .appInfo) {
-                Button("About AnoukTLH") { AboutPanel.show() }
+                Button("About Soundcheck") { AboutPanel.show() }
             }
 
             // Mirrors the real Trader's Little Helper's own menu bar

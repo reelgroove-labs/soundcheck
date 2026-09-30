@@ -1,6 +1,6 @@
 import Foundation
 
-/// External command-line tools that AnoukTLH wraps.
+/// External command-line tools that Soundcheck wraps.
 enum ExternalTool: String, CaseIterable, Identifiable {
     case flac
     case metaflac

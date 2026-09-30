@@ -1,5 +1,5 @@
 import XCTest
-@testable import AnoukTLHCore
+@testable import SoundcheckCore
 
 @MainActor
 final class ProcessRunnerTests: XCTestCase {

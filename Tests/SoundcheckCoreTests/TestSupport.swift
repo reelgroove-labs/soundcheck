@@ -1,6 +1,6 @@
 import XCTest
 import Foundation
-@testable import AnoukTLHCore
+@testable import SoundcheckCore
 
 /// Most of these tests drive the real Homebrew binaries rather than stubs —
 /// the argument strings are the thing most likely to be wrong, and a stub
@@ -21,7 +21,7 @@ final class TempDir {
 
     init() throws {
         url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("anouktlh-tests-\(UUID().uuidString)")
+            .appendingPathComponent("soundcheck-tests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
