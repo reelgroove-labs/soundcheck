@@ -1,0 +1,253 @@
+import Foundation
+
+enum AudioServiceError: LocalizedError {
+    case unsupportedFormat(String)
+    case toolMissing(ExternalTool)
+    case processFailed(String)
+    case alreadyExists(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupportedFormat(let msg):
+            return msg
+        case .toolMissing(let tool):
+            return "\(tool.rawValue) is required for this operation. Install it with: \(ToolLocator.shared.installHint(for: tool))"
+        case .processFailed(let msg):
+            return msg
+        case .alreadyExists(let msg):
+            return msg
+        }
+    }
+}
+
+/// Wraps flac / mac / lame to provide encode, decode, re-encode, integrity
+/// test and property-inspection operations, mirroring TLH's core feature set.
+///
+/// SHN is intentionally unsupported: it depends on the `shorten` encoder,
+/// which was pulled from Homebrew (and most distros) years ago over
+/// licensing concerns, so there's no bottled binary to wrap on macOS.
+enum AudioService {
+
+    // MARK: - Encoding
+
+    static func encode(
+        input: URL,
+        target: EncodeTarget,
+        outputDirectory: URL?,
+        overwriteExisting: Bool = true,
+        keepForeignMetadata: Bool = false,
+        onLine: @escaping LogSink
+    ) async throws -> URL {
+        let outputURL = makeOutputURL(for: input, newExtension: target.outputExtension, outputDirectory: outputDirectory)
+        try checkOverwrite(outputURL, overwriteExisting: overwriteExisting)
+
+        switch target {
+        case .flac(let level):
+            guard let flac = ToolLocator.shared.path(for: .flac) else { throw AudioServiceError.toolMissing(.flac) }
+            // WAV input is required for `flac`; transparently decode first if needed —
+            // this used to feed non-WAV sources (e.g. APE, MP3) to the flac encoder
+            // directly, which it can't read, silently breaking "direct conversion"
+            // (APE → FLAC etc.) even though the .ape and .mp3 targets below already
+            // did this correctly.
+            try await withTemporaryWav(input, onLine: onLine) { wavInput in
+                var args = ["-f", "-\(level)"]
+                if keepForeignMetadata { args.append("--keep-foreign-metadata") }
+                args += ["-o", outputURL.path, wavInput.path]
+                try await runOrThrow(flac, args, onLine: onLine)
+            }
+
+        case .ape(let mode):
+            guard let mac = ToolLocator.shared.path(for: .mac) else { throw AudioServiceError.toolMissing(.mac) }
+            // WAV input is required for `mac`; transparently decode first if needed.
+            try await withTemporaryWav(input, onLine: onLine) { wavInput in
+                try await runOrThrow(mac, [wavInput.path, outputURL.path, mode.flag], onLine: onLine)
+            }
+
+        case .mp3(let quality):
+            guard let lame = ToolLocator.shared.path(for: .lame) else { throw AudioServiceError.toolMissing(.lame) }
+            try await withTemporaryWav(input, onLine: onLine) { wavInput in
+                try await runOrThrow(lame, quality.arguments + [wavInput.path, outputURL.path], onLine: onLine)
+            }
+        }
+
+        return outputURL
+    }
+
+    // MARK: - Decoding to WAV
+
+    @discardableResult
+    static func decodeToWav(
+        input: URL,
+        outputDirectory: URL?,
+        overwriteExisting: Bool = true,
+        decodeThroughErrors: Bool = false,
+        keepForeignMetadata: Bool = false,
+        onLine: @escaping LogSink
+    ) async throws -> URL {
+        try await ensureWav(
+            input,
+            outputDirectory: outputDirectory,
+            overwriteExisting: overwriteExisting,
+            decodeThroughErrors: decodeThroughErrors,
+            keepForeignMetadata: keepForeignMetadata,
+            onLine: onLine
+        )
+    }
+
+    /// Decodes `input` to WAV if it isn't already, using whichever decoder
+    /// matches its extension. Returns the (possibly newly created) WAV URL.
+    @discardableResult
+    private static func ensureWav(
+        _ input: URL,
+        outputDirectory: URL? = nil,
+        overwriteExisting: Bool = true,
+        decodeThroughErrors: Bool = false,
+        keepForeignMetadata: Bool = false,
+        onLine: @escaping LogSink
+    ) async throws -> URL {
+        let format = AudioFormat(fileExtension: input.pathExtension)
+        if format == .wav { return input }
+
+        let outputURL = makeOutputURL(for: input, newExtension: "wav", outputDirectory: outputDirectory)
+        try checkOverwrite(outputURL, overwriteExisting: overwriteExisting)
+
+        switch format {
+        case .wav:
+            return input
+
+        case .flac:
+            guard let flac = ToolLocator.shared.path(for: .flac) else { throw AudioServiceError.toolMissing(.flac) }
+            var args = ["-f", "-d"]
+            if decodeThroughErrors { args.append("-F") }
+            if keepForeignMetadata { args.append("--keep-foreign-metadata") }
+            args += ["-o", outputURL.path, input.path]
+            try await runOrThrow(flac, args, onLine: onLine)
+
+        case .ape:
+            guard let mac = ToolLocator.shared.path(for: .mac) else { throw AudioServiceError.toolMissing(.mac) }
+            try await runOrThrow(mac, [input.path, outputURL.path, "-d"], onLine: onLine)
+
+        case .mp3, .mp2:
+            guard let lame = ToolLocator.shared.path(for: .lame) else { throw AudioServiceError.toolMissing(.lame) }
+            try await runOrThrow(lame, ["--decode", input.path, outputURL.path], onLine: onLine)
+
+        case .shn:
+            throw AudioServiceError.unsupportedFormat(
+                "SHN decoding needs the 'shorten' binary, which isn't available via Homebrew. Supply your own copy and set its path in Settings if you have one."
+            )
+
+        case .mkw, .unknown:
+            throw AudioServiceError.unsupportedFormat("\(input.lastPathComponent): unrecognized or unsupported source format.")
+        }
+
+        return outputURL
+    }
+
+    // MARK: - Re-encode FLAC
+
+    static func reencodeFlac(
+        input: URL,
+        compressionLevel: Int,
+        onLine: @escaping LogSink
+    ) async throws -> URL {
+        guard AudioFormat(fileExtension: input.pathExtension) == .flac else {
+            throw AudioServiceError.unsupportedFormat("Re-encode FLAC only applies to .flac files.")
+        }
+        return try await withTemporaryWav(input, onLine: onLine) { wav in
+            try await encode(
+                input: wav,
+                target: .flac(compressionLevel: compressionLevel),
+                outputDirectory: input.deletingLastPathComponent(),
+                onLine: onLine
+            )
+        }
+    }
+
+    // MARK: - Integrity test
+
+    static func testIntegrity(input: URL, onLine: @escaping LogSink) async throws -> Bool {
+        let format = AudioFormat(fileExtension: input.pathExtension)
+        switch format {
+        case .flac:
+            guard let flac = ToolLocator.shared.path(for: .flac) else { throw AudioServiceError.toolMissing(.flac) }
+            let result = try await ProcessRunner.run(executable: flac, arguments: ["-t", input.path], onOutputLine: onLine)
+            return result.exitCode == 0
+
+        case .ape:
+            guard let mac = ToolLocator.shared.path(for: .mac) else { throw AudioServiceError.toolMissing(.mac) }
+            let result = try await ProcessRunner.run(executable: mac, arguments: [input.path, "-v"], onOutputLine: onLine)
+            return result.exitCode == 0
+
+        case .wav:
+            guard let shntool = ToolLocator.shared.path(for: .shntool) else { throw AudioServiceError.toolMissing(.shntool) }
+            let result = try await ProcessRunner.run(executable: shntool, arguments: ["len", input.path], onOutputLine: onLine)
+            return result.exitCode == 0
+
+        default:
+            throw AudioServiceError.unsupportedFormat("Integrity testing isn't supported for .\(input.pathExtension) files.")
+        }
+    }
+
+    // MARK: - Properties
+
+    static func properties(of input: URL) async throws -> String {
+        let format = AudioFormat(fileExtension: input.pathExtension)
+        switch format {
+        case .wav, .ape:
+            // shntool's `info` delegates to `mac` for .ape via its own format
+            // module, so this reads real decoded-audio properties for APE too —
+            // not just the WAV case TLH itself is limited to.
+            guard let shntool = ToolLocator.shared.path(for: .shntool) else { throw AudioServiceError.toolMissing(.shntool) }
+            let result = try await ProcessRunner.run(executable: shntool, arguments: ["info", input.path])
+            return result.output
+
+        case .flac:
+            guard let metaflac = ToolLocator.shared.path(for: .metaflac) else { throw AudioServiceError.toolMissing(.metaflac) }
+            let result = try await ProcessRunner.run(executable: metaflac, arguments: ["--list", "--block-type=STREAMINFO", input.path])
+            return result.output
+
+        default:
+            let attrs = try FileManager.default.attributesOfItem(atPath: input.path)
+            let size = (attrs[.size] as? Int) ?? 0
+            return "\(input.lastPathComponent): \(size) bytes (no detailed reader available for .\(input.pathExtension))"
+        }
+    }
+
+    // MARK: - Helpers
+
+    /// Runs `body` against a WAV version of `input`, decoding into a throwaway
+    /// directory when the input isn't already a WAV. Decoding next to the
+    /// source would overwrite a WAV the user already keeps there, and would
+    /// leave the intermediate behind once the encode finished.
+    private static func withTemporaryWav<T>(
+        _ input: URL,
+        onLine: @escaping LogSink,
+        _ body: (URL) async throws -> T
+    ) async throws -> T {
+        guard AudioFormat(fileExtension: input.pathExtension) != .wav else {
+            return try await body(input)
+        }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let wav = try await ensureWav(input, outputDirectory: scratch, onLine: onLine)
+        return try await body(wav)
+    }
+
+    private static func runOrThrow(_ executable: String, _ arguments: [String], onLine: @escaping LogSink) async throws {
+        let result = try await ProcessRunner.run(executable: executable, arguments: arguments, onOutputLine: onLine)
+        if result.exitCode != 0 {
+            throw AudioServiceError.processFailed("\((executable as NSString).lastPathComponent) exited with status \(result.exitCode)")
+        }
+    }
+
+    private static func makeOutputURL(for input: URL, newExtension: String, outputDirectory: URL?) -> URL {
+        let dir = outputDirectory ?? input.deletingLastPathComponent()
+        return dir.appendingPathComponent(input.deletingPathExtension().lastPathComponent).appendingPathExtension(newExtension)
+    }
+
+    static func checkOverwrite(_ outputURL: URL, overwriteExisting: Bool) throws {
+        guard !overwriteExisting, FileManager.default.fileExists(atPath: outputURL.path) else { return }
+        throw AudioServiceError.alreadyExists("\(outputURL.lastPathComponent) already exists (overwrite disabled)")
+    }
+}

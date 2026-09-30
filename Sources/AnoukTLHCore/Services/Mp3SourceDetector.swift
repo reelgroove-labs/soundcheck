@@ -1,0 +1,202 @@
+import Foundation
+import Accelerate
+
+struct Mp3SourceDetectionResult {
+    let fileName: String
+    let cutoffHz: Double
+    let nyquistHz: Double
+    let likelyLossyTranscode: Bool
+    let summary: String
+}
+
+enum Mp3SourceDetectorError: LocalizedError {
+    case unreadableWav(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unreadableWav(let msg): return msg
+        }
+    }
+}
+
+/// A lightweight, native reimplementation of the "MP3 source detection"
+/// idea behind tools like auCDtect: lossy codecs apply a low-pass filter
+/// (typically well below 22.05kHz on 44.1kHz audio) to save bits, so a
+/// sharp spectral cutoff well under Nyquist is a strong tell that a WAV
+/// or lossless file was actually transcoded from a lossy source.
+///
+/// This is a heuristic, not a proof — it can be fooled by genuinely
+/// band-limited masters — so results are reported as a cutoff estimate
+/// plus a verdict, not a hard true/false claim.
+enum Mp3SourceDetector {
+
+    static func detect(input: URL, onLine: @escaping LogSink) async throws -> Mp3SourceDetectionResult {
+        var tempDir: URL?
+        let wavURL: URL
+        if AudioFormat(fileExtension: input.pathExtension) == .wav {
+            wavURL = input
+        } else {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            wavURL = try await AudioService.decodeToWav(input: input, outputDirectory: dir, onLine: onLine)
+            tempDir = dir
+        }
+        defer { if let tempDir { try? FileManager.default.removeItem(at: tempDir) } }
+
+        let pcm = try WavPCMReader.read(wavURL)
+        await onLine("Analyzing spectrum of \(pcm.samples.count) samples at \(Int(pcm.sampleRate)) Hz...")
+
+        let cutoff = try spectralCutoff(samples: pcm.samples, sampleRate: pcm.sampleRate)
+        let nyquist = pcm.sampleRate / 2
+        // A cutoff comfortably below Nyquist (roughly 90%) is the classic
+        // lossy-encoder low-pass signature.
+        let likelyLossy = cutoff < nyquist * 0.9
+
+        let summary = likelyLossy
+            ? "Spectral energy drops sharply at ~\(Int(cutoff)) Hz (Nyquist is \(Int(nyquist)) Hz) — consistent with a lossy-encoded source."
+            : "Spectral content extends to ~\(Int(cutoff)) Hz, close to Nyquist (\(Int(nyquist)) Hz) — consistent with a lossless source."
+
+        return Mp3SourceDetectionResult(
+            fileName: input.lastPathComponent,
+            cutoffHz: cutoff,
+            nyquistHz: nyquist,
+            likelyLossyTranscode: likelyLossy,
+            summary: summary
+        )
+    }
+
+    private static func spectralCutoff(samples: [Float], sampleRate: Double) throws -> Double {
+        let fftSize = 8192
+        let log2n = vDSP_Length(log2(Double(fftSize)))
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            throw Mp3SourceDetectorError.unreadableWav("Couldn't initialize FFT.")
+        }
+        defer { vDSP_destroy_fftsetup(setup) }
+
+        var window = [Float](repeating: 0, count: fftSize)
+        vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
+
+        var averagedMagnitudes = [Float](repeating: 0, count: fftSize / 2)
+        var blockCount = 0
+        let maxBlocks = 60
+        let stride = max(fftSize, samples.count / max(maxBlocks, 1))
+
+        var offset = 0
+        while offset + fftSize <= samples.count && blockCount < maxBlocks {
+            var windowed = [Float](repeating: 0, count: fftSize)
+            samples.withUnsafeBufferPointer { buf in
+                vDSP_vmul(buf.baseAddress! + offset, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
+            }
+
+            var realp = [Float](repeating: 0, count: fftSize / 2)
+            var imagp = [Float](repeating: 0, count: fftSize / 2)
+            var magnitudes = [Float](repeating: 0, count: fftSize / 2)
+
+            realp.withUnsafeMutableBufferPointer { rp in
+                imagp.withUnsafeMutableBufferPointer { ip in
+                    var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
+                    windowed.withUnsafeBufferPointer { wp in
+                        wp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { complexPtr in
+                            vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(fftSize / 2))
+                        }
+                    }
+                    vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                    vDSP_zvmags(&split, 1, &magnitudes, 1, vDSP_Length(fftSize / 2))
+                }
+            }
+
+            vDSP_vadd(averagedMagnitudes, 1, magnitudes, 1, &averagedMagnitudes, 1, vDSP_Length(fftSize / 2))
+            blockCount += 1
+            offset += stride
+        }
+
+        guard blockCount > 0 else {
+            throw Mp3SourceDetectorError.unreadableWav("File is too short to analyze.")
+        }
+        var divisor = Float(blockCount)
+        vDSP_vsdiv(averagedMagnitudes, 1, &divisor, &averagedMagnitudes, 1, vDSP_Length(fftSize / 2))
+
+        // Convert to dB relative to peak, then walk down from Nyquist to
+        // find where energy first rises above the noise floor.
+        var peak: Float = 0
+        vDSP_maxv(averagedMagnitudes, 1, &peak, vDSP_Length(fftSize / 2))
+        guard peak > 0 else { return sampleRate / 2 }
+
+        let floorRatio: Float = 0.0005 // ~ -33 dB relative to peak
+        let threshold = peak * floorRatio
+
+        var cutoffBin = fftSize / 2 - 1
+        var bin = fftSize / 2 - 1
+        while bin > 0 {
+            if averagedMagnitudes[bin] > threshold {
+                cutoffBin = bin
+                break
+            }
+            bin -= 1
+        }
+
+        return Double(cutoffBin) * sampleRate / Double(fftSize)
+    }
+}
+
+/// Minimal PCM WAV reader: enough to pull mono/stereo 16-bit samples for
+/// spectral analysis (averages channels down to mono).
+enum WavPCMReader {
+    struct Result {
+        let samples: [Float]
+        let sampleRate: Double
+    }
+
+    static func read(_ url: URL) throws -> Result {
+        let data = try Data(contentsOf: url)
+        guard data.count > 44, data.prefix(4) == Data("RIFF".utf8), data[8..<12] == Data("WAVE".utf8) else {
+            throw Mp3SourceDetectorError.unreadableWav("\(url.lastPathComponent) isn't a valid WAV file.")
+        }
+
+        var offset = 12
+        var sampleRate: UInt32 = 44100
+        var bitsPerSample: UInt16 = 16
+        var channels: UInt16 = 2
+        var dataRange: Range<Int>?
+
+        while offset + 8 <= data.count {
+            let chunkID = data[offset..<offset+4]
+            // loadUnaligned: chunk headers sit at arbitrary byte offsets, and
+            // plain `load(as:)` on an unaligned address is undefined behaviour.
+            let chunkSize = Int(data[offset+4..<offset+8].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
+            let chunkStart = offset + 8
+
+            if chunkID == Data("fmt ".utf8), chunkStart + 16 <= data.count {
+                channels = data[chunkStart+2..<chunkStart+4].withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+                sampleRate = data[chunkStart+4..<chunkStart+8].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
+                bitsPerSample = data[chunkStart+14..<chunkStart+16].withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+            } else if chunkID == Data("data".utf8) {
+                let end = min(chunkStart + chunkSize, data.count)
+                dataRange = chunkStart..<end
+            }
+
+            offset = chunkStart + chunkSize + (chunkSize % 2)
+        }
+
+        guard let dataRange, bitsPerSample == 16, channels >= 1 else {
+            throw Mp3SourceDetectorError.unreadableWav("Only 16-bit PCM WAV is supported for spectral analysis.")
+        }
+
+        let pcmData = data[dataRange]
+        let sampleCount = pcmData.count / 2 / Int(channels)
+        var mono = [Float](repeating: 0, count: sampleCount)
+
+        pcmData.withUnsafeBytes { raw in
+            let int16Buf = raw.bindMemory(to: Int16.self)
+            for i in 0..<sampleCount {
+                var sum: Int32 = 0
+                for c in 0..<Int(channels) {
+                    sum += Int32(Int16(littleEndian: int16Buf[i * Int(channels) + c]))
+                }
+                mono[i] = Float(sum) / Float(channels) / 32768.0
+            }
+        }
+
+        return Result(samples: mono, sampleRate: Double(sampleRate))
+    }
+}

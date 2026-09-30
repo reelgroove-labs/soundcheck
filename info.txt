@@ -1,0 +1,4 @@
+cd /Users/andrevanos/Documents/anouk_tool
+swift build
+
+swift run
