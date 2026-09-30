@@ -85,6 +85,23 @@ final class ProcessRunner {
                 process.currentDirectoryURL = currentDirectory
             }
 
+            // A GUI app launched from Finder/Dock/Spotlight inherits launchd's bare
+            // PATH (/usr/bin:/bin:/usr/sbin:/sbin) — it never sources the shell
+            // profile that normally puts Homebrew on PATH. ToolLocator still finds
+            // *this* executable fine since it searches known directories directly,
+            // but shntool internally shells out to flac/mac/etc. for its format
+            // modules using ITS OWN inherited PATH — which is this same bare one —
+            // so every shntool operation on a .flac or .ape file failed ("verify
+            // that the decoder is installed and in your PATH") the moment the app
+            // wasn't launched from a Terminal that already had Homebrew on PATH.
+            var env = ProcessInfo.processInfo.environment
+            let extraDirs = ["/opt/homebrew/bin", "/usr/local/bin"]
+            let existing = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = (extraDirs + existing.split(separator: ":").map(String.init))
+                .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                .joined(separator: ":")
+            process.environment = env
+
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
