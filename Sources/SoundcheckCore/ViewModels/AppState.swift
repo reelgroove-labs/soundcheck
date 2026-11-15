@@ -4,12 +4,48 @@ import AppKit
 
 @MainActor
 public final class AppState: ObservableObject {
-    public init() {}
+    public init() {
+        encodePresets = UserDefaults.standard.data(forKey: Self.encodePresetsKey)
+            .flatMap { try? JSONDecoder().decode([EncodePreset].self, from: $0) } ?? []
+    }
+
+    private static let encodePresetsKey = "soundcheck.encodePresets"
+    @Published private(set) var encodePresets: [EncodePreset] = []
+
+    func saveEncodePreset(name: String, options: EncodeOptions) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if let index = encodePresets.firstIndex(where: { $0.name == name }) {
+            encodePresets[index].options = options
+        } else {
+            encodePresets.append(EncodePreset(name: name, options: options))
+        }
+        if let encoded = try? JSONEncoder().encode(encodePresets) {
+            UserDefaults.standard.set(encoded, forKey: Self.encodePresetsKey)
+        }
+    }
 
     @Published public var files: [AudioFile] = []
     @Published var log: String = ""
     @Published public var isBusy: Bool = false
     @Published var lastResultSummary: String?
+    @Published var lastBatchReport: String?
+    @Published var activeBatchProgress: String?
+    @Published var isStoppingBatch = false
+    @Published private(set) var canRetryBatch = false
+
+    private typealias FileOperation = (AudioFile) async throws -> String
+    private struct Batch {
+        let label: String
+        let files: [AudioFile]
+        let operation: FileOperation
+        let finish: (() async throws -> String)?
+        var outcomes: [UUID: JobStatus] = [:]
+        var details: [UUID: String] = [:]
+        var finishNeedsRetry = false
+    }
+    private var lastBatch: Batch?
+    private var batchTask: Task<Void, Never>?
 
     // Sheet presentation — moved here (was local @State on the now-removed
     // ActionsPanel sidebar) so the app-level menu bar commands can trigger
@@ -40,10 +76,11 @@ public final class AppState: ObservableObject {
 
     func removeFiles(_ toRemove: Set<AudioFile>) {
         files.removeAll { toRemove.contains($0) }
+        if let batch = lastBatch { canRetryBatch = batch.finishNeedsRetry || !retryTargets(for: batch).isEmpty }
     }
 
     func removeSelected() {
-        files.removeAll(where: \.isSelected)
+        removeFiles(Set(files.filter(\.isSelected)))
     }
 
     func addFilesViaPanel() {
@@ -75,6 +112,9 @@ public final class AppState: ObservableObject {
         files.removeAll()
         log = ""
         lastResultSummary = nil
+        lastBatchReport = nil
+        lastBatch = nil
+        canRetryBatch = false
     }
 
     func appendLog(_ line: String) {
@@ -82,48 +122,157 @@ public final class AppState: ObservableObject {
         log += line
     }
 
+    func runStandalone(_ label: String, operation: @escaping () async throws -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        lastResultSummary = nil
+        lastBatchReport = nil
+        lastBatch = nil
+        canRetryBatch = false
+        activeBatchProgress = label
+        appendLog("--- \(label) ---")
+        let start = log.count
+        batchTask = Task {
+            defer {
+                activeBatchProgress = nil
+                isStoppingBatch = false
+                batchTask = nil
+                isBusy = false
+            }
+            do {
+                try Task.checkCancellation()
+                try await operation()
+            } catch is CancellationError {
+                lastResultSummary = "\(label): Stopped"
+                appendLog(lastResultSummary!)
+            } catch {
+                lastResultSummary = "\(label): Failed"
+                appendLog("ERROR: \(error.localizedDescription)")
+            }
+            lastBatchReport = label + String(log.dropFirst(start))
+        }
+    }
+
     // MARK: - Running jobs
 
-    /// Runs `operation` over each of the given files sequentially, updating
-    /// per-file status/log and the shared console log as it goes.
     func run(
         _ label: String,
         over targetFiles: [AudioFile],
+        finish: (() async throws -> String)? = nil,
         operation: @escaping (AudioFile) async throws -> String
     ) {
-        guard !targetFiles.isEmpty else { return }
+        guard !isBusy, !targetFiles.isEmpty else { return }
+        for file in targetFiles { file.status = .pending }
+        startBatch(Batch(label: label, files: targetFiles, operation: operation, finish: finish), targets: targetFiles)
+    }
+
+    private func retryTargets(for batch: Batch) -> [AudioFile] {
+        batch.files.filter { file in
+            guard files.contains(file) else { return false }
+            switch batch.outcomes[file.id] {
+            case .succeeded?, .skipped?: return false
+            default: return true
+            }
+        }
+    }
+
+    func retryLastBatch() {
+        guard !isBusy, let batch = lastBatch else { return }
+        let targets = retryTargets(for: batch)
+        guard !targets.isEmpty || batch.finishNeedsRetry else { return }
+        for file in targets { file.status = .pending }
+        startBatch(batch, targets: targets)
+    }
+
+    func stopBatch() {
+        guard let batchTask else { return }
+        isStoppingBatch = true
+        batchTask.cancel()
+    }
+
+    func copyBatchReport() {
+        guard let lastBatchReport else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lastBatchReport, forType: .string)
+    }
+
+    private func startBatch(_ original: Batch, targets: [AudioFile]) {
         isBusy = true
-        appendLog("--- \(label) ---")
+        canRetryBatch = false
+        lastBatchReport = nil
+        lastResultSummary = nil
+        activeBatchProgress = "Starting \(original.label)…"
+        appendLog("Audio edits use local working copies. Original files are kept.")
+        appendLog("--- \(original.label) ---")
 
-        Task {
-            var successCount = 0
-            var skippedCount = 0
-            var failureCount = 0
-
-            for file in targetFiles {
+        batchTask = Task {
+            var batch = original
+            var finalNote: String?
+            for (index, file) in targets.enumerated() {
+                guard !Task.isCancelled else { break }
                 file.status = .running
+                activeBatchProgress = "\(index + 1) of \(targets.count) · \(file.fileName)"
+                let status: JobStatus
+                let detail: String
                 do {
-                    let resultLine = try await operation(file)
-                    file.status = .succeeded
-                    file.appendLog(resultLine)
-                    appendLog("\(file.fileName): \(resultLine)")
-                    successCount += 1
+                    detail = try await batch.operation(file)
+                    status = .succeeded
+                } catch is CancellationError {
+                    status = .interrupted
+                    detail = "Stopped"
                 } catch let AudioServiceError.alreadyExists(message) {
-                    file.status = .skipped(message)
-                    file.appendLog("SKIPPED: \(message)")
-                    appendLog("\(file.fileName): SKIPPED — \(message)")
-                    skippedCount += 1
+                    status = .skipped(message)
+                    detail = "SKIPPED — \(message)"
                 } catch {
                     let message = error.localizedDescription
-                    file.status = .failed(message)
-                    file.appendLog("ERROR: \(message)")
-                    appendLog("\(file.fileName): ERROR — \(message)")
-                    failureCount += 1
+                    status = .failed(message)
+                    detail = "ERROR — \(message)"
                 }
+                file.status = status
+                batch.outcomes[file.id] = status
+                batch.details[file.id] = detail
+                file.appendLog(detail)
+                appendLog("\(file.fileName): \(detail)")
             }
 
-            lastResultSummary = "\(label): \(successCount) succeeded, \(skippedCount) skipped, \(failureCount) failed"
-            appendLog(lastResultSummary!)
+            if let finish = batch.finish {
+                batch.finishNeedsRetry = true
+                if !Task.isCancelled {
+                    activeBatchProgress = "Finishing \(batch.label)…"
+                    do {
+                        finalNote = try await finish()
+                        batch.finishNeedsRetry = false
+                    } catch is CancellationError {
+                        finalNote = "Finishing step stopped. Retry to complete it."
+                    } catch {
+                        finalNote = "Finishing step failed: \(error.localizedDescription)"
+                    }
+                } else {
+                    finalNote = "Finishing step pending. Retry to complete it."
+                }
+                if let finalNote, !finalNote.isEmpty { appendLog(finalNote) }
+            }
+
+            let succeeded = batch.outcomes.values.filter { $0 == .succeeded }.count
+            let skipped = batch.outcomes.values.filter { if case .skipped = $0 { return true }; return false }.count
+            let failed = batch.outcomes.values.filter { if case .failed = $0 { return true }; return false }.count
+            let remaining = batch.files.count - succeeded - skipped - failed
+            var summary = "\(batch.label): \(succeeded) succeeded, \(skipped) skipped, \(failed) failed"
+            if remaining > 0 { summary += ", \(remaining) remaining" }
+            if batch.finishNeedsRetry { summary += " · Finishing step pending" }
+            let lines = batch.files.map { file -> String in
+                let outcome = batch.outcomes[file.id]
+                let status = outcome == .succeeded ? "Succeeded — " : ""
+                return "\(file.fileName): \(status)\(batch.details[file.id] ?? "Not processed")"
+            }
+            lastResultSummary = summary
+            lastBatchReport = ([summary] + lines + [finalNote].compactMap { $0 }).joined(separator: "\n")
+            appendLog(summary)
+            lastBatch = batch
+            canRetryBatch = batch.finishNeedsRetry || !retryTargets(for: batch).isEmpty
+            activeBatchProgress = nil
+            isStoppingBatch = false
+            batchTask = nil
             isBusy = false
         }
     }

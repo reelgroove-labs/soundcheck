@@ -8,6 +8,7 @@ enum MD5 {
 
         var hasher = Insecure.MD5()
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
             if chunk.isEmpty { break }
             hasher.update(data: chunk)

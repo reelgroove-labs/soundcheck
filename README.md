@@ -25,6 +25,12 @@ Download `Soundcheck.zip` from [Releases](https://github.com/reprise-labs/soundc
 Soundcheck only touches files you pick yourself (drag and drop or *Add…*), so it doesn't
 need Full Disk Access.
 
+## Original files
+
+Soundcheck edits local working copies and keeps your original audio files.
+By default, new audio files go in a separate **Soundcheck Output** folder beside
+each source. If an output filename already exists, Soundcheck leaves it in place.
+
 ## What it does
 
 - **Encode** to FLAC (compression level of your choice), APE (Fast to Insane) or MP3

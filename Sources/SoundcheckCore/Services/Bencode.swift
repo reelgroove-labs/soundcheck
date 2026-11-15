@@ -45,16 +45,18 @@ indirect enum BencodeValue {
 enum BencodeDecoder {
     static func decode(_ data: Data) throws -> BencodeValue {
         var index = data.startIndex
-        let value = try parseValue(data, &index)
+        let value = try parseValue(data, &index, depth: 0)
+        guard index == data.endIndex else { throw BencodeError.malformed("trailing data") }
         return value
     }
 
-    private static func parseValue(_ data: Data, _ index: inout Data.Index) throws -> BencodeValue {
+    private static func parseValue(_ data: Data, _ index: inout Data.Index, depth: Int) throws -> BencodeValue {
+        guard depth < 128 else { throw BencodeError.malformed("nesting limit exceeded") }
         guard index < data.endIndex else { throw BencodeError.malformed("unexpected end of data") }
         switch data[index] {
         case UInt8(ascii: "i"): return .integer(try parseInteger(data, &index))
-        case UInt8(ascii: "l"): return .list(try parseList(data, &index))
-        case UInt8(ascii: "d"): return .dictionary(try parseDictionary(data, &index))
+        case UInt8(ascii: "l"): return .list(try parseList(data, &index, depth: depth))
+        case UInt8(ascii: "d"): return .dictionary(try parseDictionary(data, &index, depth: depth))
         case UInt8(ascii: "0")...UInt8(ascii: "9"): return .string(try parseString(data, &index))
         default: throw BencodeError.malformed("unexpected byte at offset \(data.distance(from: data.startIndex, to: index))")
         }
@@ -93,18 +95,18 @@ enum BencodeDecoder {
         return result
     }
 
-    private static func parseList(_ data: Data, _ index: inout Data.Index) throws -> [BencodeValue] {
+    private static func parseList(_ data: Data, _ index: inout Data.Index, depth: Int) throws -> [BencodeValue] {
         index = data.index(after: index) // skip 'l'
         var result: [BencodeValue] = []
         while index < data.endIndex, data[index] != UInt8(ascii: "e") {
-            result.append(try parseValue(data, &index))
+            result.append(try parseValue(data, &index, depth: depth + 1))
         }
         guard index < data.endIndex else { throw BencodeError.malformed("unterminated list") }
         index = data.index(after: index) // skip 'e'
         return result
     }
 
-    private static func parseDictionary(_ data: Data, _ index: inout Data.Index) throws -> [String: BencodeValue] {
+    private static func parseDictionary(_ data: Data, _ index: inout Data.Index, depth: Int) throws -> [String: BencodeValue] {
         index = data.index(after: index) // skip 'd'
         var result: [String: BencodeValue] = [:]
         while index < data.endIndex, data[index] != UInt8(ascii: "e") {
@@ -112,7 +114,8 @@ enum BencodeDecoder {
             guard let key = String(data: keyData, encoding: .utf8) else {
                 throw BencodeError.malformed("dictionary key isn't valid UTF-8")
             }
-            result[key] = try parseValue(data, &index)
+            guard result[key] == nil else { throw BencodeError.malformed("duplicate dictionary key") }
+            result[key] = try parseValue(data, &index, depth: depth + 1)
         }
         guard index < data.endIndex else { throw BencodeError.malformed("unterminated dictionary") }
         index = data.index(after: index) // skip 'e'

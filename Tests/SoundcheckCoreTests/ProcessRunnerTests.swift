@@ -63,6 +63,32 @@ final class ProcessRunnerTests: XCTestCase {
         XCTAssertEqual(Set(received), ["out", "err"])
     }
 
+    func testCancellationStopsAChildProcessAndPreservesAnExistingOutput() async throws {
+        let dir = try TempDir()
+        let output = dir.file("existing.flac")
+        try Data("original".utf8).write(to: output)
+        let started = expectation(description: "Partial data was written")
+        let job = Task {
+            try await AudioService.stageOutput(output, overwriteExisting: true) { staged in
+                _ = try await ProcessRunner.run(executable: "/bin/sh", arguments: [
+                    "-c", #"printf partial > "$1"; echo started; exec /bin/sleep 30"#, "writer", staged.path
+                ]) { line in
+                    if line == "started" { started.fulfill() }
+                }
+            }
+        }
+        await fulfillment(of: [started], timeout: 3)
+        let cancelTime = Date()
+        job.cancel()
+        do {
+            try await job.value
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(cancelTime), 3)
+        XCTAssertEqual(try Data(contentsOf: output), Data("original".utf8))
+        XCTAssertEqual(try dir.contents(), ["existing.flac"])
+    }
+
     func testLaunchFailureThrows() async {
         do {
             _ = try await ProcessRunner.run(executable: "/nonexistent/binary", arguments: [])

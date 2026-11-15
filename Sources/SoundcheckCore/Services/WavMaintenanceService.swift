@@ -122,20 +122,20 @@ enum WavMaintenanceService {
         guard let shntool = ToolLocator.shared.path(for: .shntool) else { throw AudioServiceError.toolMissing(.shntool) }
 
         let dir = outputDirectory ?? input.deletingLastPathComponent()
-        let args = [mode, "-O", "always", "-z", postfix, "-d", dir.path] + extraArguments + [input.path]
-
-        let result = try await ProcessRunner.run(executable: shntool, arguments: args, onOutputLine: onLine)
-        guard result.exitCode == 0 else {
-            // shntool also exits non-zero when a file simply needs no work.
-            // That's a skip, not a failure the user has to act on.
-            if result.output.contains("skipping") {
-                throw AudioServiceError.alreadyExists("\(input.lastPathComponent) already fine — nothing to do")
-            }
-            throw AudioServiceError.processFailed("shntool \(mode) exited with status \(result.exitCode)")
-        }
-
-        return dir
+        let output = dir
             .appendingPathComponent(input.deletingPathExtension().lastPathComponent + postfix)
             .appendingPathExtension(outputExtension)
+        try await AudioService.stageOutput(output, overwriteExisting: false) { staged in
+            let args = [mode, "-O", "always", "-z", postfix, "-d", staged.deletingLastPathComponent().path]
+                + extraArguments + [input.path]
+            let result = try await ProcessRunner.run(executable: shntool, arguments: args, onOutputLine: onLine)
+            guard result.exitCode == 0 else {
+                if result.output.contains("skipping") {
+                    throw AudioServiceError.alreadyExists("\(input.lastPathComponent) already fine — nothing to do")
+                }
+                throw AudioServiceError.processFailed("shntool \(mode) exited with status \(result.exitCode)")
+            }
+        }
+        return output
     }
 }

@@ -67,7 +67,7 @@ enum TorrentMetadataParser {
         guard let info = dict["info"]?.asDictionary else {
             throw TorrentMetadataError.invalidTorrent("\(url.lastPathComponent): missing 'info' dictionary.")
         }
-        guard let name = info["name"]?.asString else {
+        guard let name = info["name"]?.asString, safePathComponent(name) else {
             throw TorrentMetadataError.invalidTorrent("\(url.lastPathComponent): missing torrent name.")
         }
         guard let pieceLength = info["piece length"]?.asInt, pieceLength > 0 else {
@@ -101,12 +101,16 @@ enum TorrentMetadataParser {
             files = [TorrentFileEntry(relativePath: name, length: length)]
         } else if let fileList = info["files"]?.asList {
             isSingleFile = false
-            files = fileList.compactMap { entry -> TorrentFileEntry? in
+            files = try fileList.map { entry in
                 guard let entryDict = entry.asDictionary,
                       let length = entryDict["length"]?.asInt,
-                      let pathList = entryDict["path"]?.asList else { return nil }
+                      let pathList = entryDict["path"]?.asList else {
+                    throw TorrentMetadataError.invalidTorrent("Invalid file entry.")
+                }
                 let components = pathList.compactMap(\.asString)
-                guard !components.isEmpty else { return nil }
+                guard !components.isEmpty, components.count == pathList.count, components.allSatisfy(safePathComponent) else {
+                    throw TorrentMetadataError.invalidTorrent("Invalid file path.")
+                }
                 return TorrentFileEntry(relativePath: components.joined(separator: "/"), length: length)
             }
             guard !files.isEmpty else {
@@ -115,6 +119,15 @@ enum TorrentMetadataParser {
         } else {
             throw TorrentMetadataError.invalidTorrent("\(url.lastPathComponent): has neither 'length' nor 'files' — not a valid torrent info dict.")
         }
+
+        var total = 0
+        for file in files {
+            let (sum, overflow) = total.addingReportingOverflow(file.length)
+            guard file.length >= 0, !overflow else { throw TorrentMetadataError.invalidTorrent("Invalid file size.") }
+            total = sum
+        }
+        let expected = total / pieceLength + (total % pieceLength == 0 ? 0 : 1)
+        guard pieceHashes.count == expected else { throw TorrentMetadataError.invalidTorrent("Incorrect piece count.") }
 
         return TorrentMetadata(
             name: name,

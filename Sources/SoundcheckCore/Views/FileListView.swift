@@ -65,6 +65,7 @@ struct FileListView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard !appState.isBusy else { return false }
         Task { @MainActor in
             var urls: [URL] = []
             for provider in providers {
@@ -72,7 +73,7 @@ struct FileListView: View {
                     urls.append(url)
                 }
             }
-            appState.addFiles(urls)
+            if !appState.isBusy { appState.addFiles(urls) }
         }
         return true
     }
@@ -141,6 +142,9 @@ private struct FileRow: View {
         switch file.status {
         case .pending:
             Image(systemName: "circle").foregroundStyle(.secondary)
+        case .interrupted:
+            Image(systemName: file.status.symbolName).foregroundStyle(.orange)
+                .accessibilityLabel("Interrupted")
         case .running:
             ProgressView().controlSize(.small)
         case .succeeded:

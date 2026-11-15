@@ -9,10 +9,8 @@ struct DecodeOptionsSheet: View {
 
     @State private var outputMode: OutputMode = .sameAsSource
     @State private var customDirectory: URL?
-    @State private var overwriteExisting = false
 
     @State private var testDecodedForMpegSource = false
-    @State private var deleteSourceAfterDecode = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -33,7 +31,7 @@ struct DecodeOptionsSheet: View {
                         get: { outputMode == .sameAsSource ? 0 : 1 },
                         set: { outputMode = $0 == 0 ? .sameAsSource : .customDirectory(customDirectory ?? appState.selectedFiles.first?.url.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser) }
                     )) {
-                        Text("Same directory as source files").tag(0)
+                        Text("Save in Soundcheck Output beside each source").tag(0)
                         Text("Decode to this directory:").tag(1)
                     }
                     .pickerStyle(.radioGroup)
@@ -49,7 +47,6 @@ struct DecodeOptionsSheet: View {
                         }
                     }
 
-                    Toggle("Overwrite existing wav files", isOn: $overwriteExisting)
                 }
                 .padding(8)
             }
@@ -57,7 +54,6 @@ struct DecodeOptionsSheet: View {
             GroupBox("Post decoding tasks") {
                 VStack(alignment: .leading, spacing: 8) {
                     Toggle("Test decoded files for MPEG (lossy-source detection)", isOn: $testDecodedForMpegSource)
-                    Toggle("Delete source files", isOn: $deleteSourceAfterDecode)
                 }
                 .padding(8)
             }
@@ -80,11 +76,9 @@ struct DecodeOptionsSheet: View {
     private func currentOptions() -> DecodeOptions {
         DecodeOptions(
             outputMode: outputMode,
-            overwriteExisting: overwriteExisting,
             decodeThroughErrors: decodeThroughErrors,
             keepForeignMetadata: keepForeignMetadata,
-            testDecodedForMpegSource: testDecodedForMpegSource,
-            deleteSourceAfterDecode: deleteSourceAfterDecode
+            testDecodedForMpegSource: testDecodedForMpegSource
         )
     }
 

@@ -12,22 +12,44 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            Label("Soundcheck edits local working copies. Your original files stay untouched.", systemImage: "checkmark.shield")
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.quaternary)
             FileListView(appState: appState)
                 .frame(maxHeight: .infinity)
             Divider()
             LogView(appState: appState)
-        }
-        .frame(minWidth: 520, minHeight: 420)
-        .overlay(alignment: .bottom) {
-            if let summary = appState.lastResultSummary, appState.isBusy == false {
-                Text(summary)
-                    .font(.caption)
-                    .padding(6)
-                    .background(.thinMaterial, in: Capsule())
-                    .padding(.bottom, 8)
-                    .transition(.opacity)
+            if appState.activeBatchProgress != nil || appState.lastResultSummary != nil {
+                Divider()
+                HStack(spacing: 8) {
+                    if let progress = appState.activeBatchProgress {
+                        ProgressView().controlSize(.small)
+                        Text(appState.isStoppingBatch ? "Stopping…" : progress).lineLimit(1)
+                        Spacer()
+                        Button("Stop") { appState.stopBatch() }
+                            .disabled(appState.isStoppingBatch)
+                    } else {
+                        Text(appState.lastResultSummary ?? "")
+                            .lineLimit(2)
+                            .help(appState.lastResultSummary ?? "")
+                        Spacer()
+                        if !appState.isBusy {
+                            if appState.canRetryBatch {
+                                Button("Retry remaining") { appState.retryLastBatch() }
+                            }
+                            if appState.lastBatchReport != nil {
+                                Button("Copy report") { appState.copyBatchReport() }
+                            }
+                        }
+                    }
+                }
+                .font(.caption)
+                .padding(8)
             }
         }
+        .frame(minWidth: 520, minHeight: 420)
         .sheet(isPresented: $appState.showEncodeSheet) {
             EncodeOptionsSheet(appState: appState, isPresented: $appState.showEncodeSheet)
         }

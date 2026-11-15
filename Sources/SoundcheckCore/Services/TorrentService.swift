@@ -41,6 +41,9 @@ enum TorrentService {
         outputURL: URL,
         onLine: @escaping LogSink
     ) async throws {
+        guard !isInside(outputURL, directory: target), outputURL.resolvingSymlinksInPath() != target.resolvingSymlinksInPath() else {
+            throw AudioServiceError.processFailed("Save the torrent outside its source.")
+        }
         guard let mktorrent = ToolLocator.shared.path(for: .mktorrent) else {
             throw AudioServiceError.toolMissing(.mktorrent)
         }
@@ -63,9 +66,12 @@ enum TorrentService {
         }
         args.append(target.path)
 
-        let result = try await ProcessRunner.run(executable: mktorrent, arguments: args, onOutputLine: onLine)
-        guard result.exitCode == 0 else {
-            throw AudioServiceError.processFailed("mktorrent exited with status \(result.exitCode)")
+        try await AudioService.stageOutput(outputURL, overwriteExisting: false) { staged in
+            args[3] = staged.path
+            let result = try await ProcessRunner.run(executable: mktorrent, arguments: args, onOutputLine: onLine)
+            guard result.exitCode == 0 else {
+                throw AudioServiceError.processFailed("mktorrent exited with status \(result.exitCode)")
+            }
         }
     }
 
@@ -84,16 +90,19 @@ enum TorrentService {
 
         var datasetByName: [String: [URL]] = [:]
         while let fileURL = enumerator.nextObject() as? URL {
+            try Task.checkCancellation()
             datasetByName[fileURL.lastPathComponent, default: []].append(fileURL)
         }
 
         var results: [DatasetMatchResult] = []
         for file in files {
+            try Task.checkCancellation()
             let hash = try CRC32.hexString(of: file)
             var matchPath: String?
 
             if let candidates = datasetByName[file.lastPathComponent] {
                 for candidate in candidates {
+                    try Task.checkCancellation()
                     if let candidateHash = try? CRC32.hexString(of: candidate), candidateHash == hash {
                         matchPath = candidate.path
                         break
@@ -101,6 +110,7 @@ enum TorrentService {
                 }
             }
 
+            try Task.checkCancellation()
             await onLine("\(file.lastPathComponent): \(matchPath != nil ? "found in dataset (\(matchPath!))" : "not found")")
             results.append(DatasetMatchResult(fileName: file.lastPathComponent, hash: hash, foundInDataset: matchPath != nil, datasetPath: matchPath))
         }
@@ -136,12 +146,18 @@ enum TorrentService {
         defer { for entry in fileHandles { try? entry.handle.close() } }
 
         for entry in metadata.files {
+            try Task.checkCancellation()
             let fileURL = metadata.isSingleFile
                 ? baseDirectory.appendingPathComponent(metadata.name)
                 : baseDirectory.appendingPathComponent(metadata.name).appendingPathComponent(entry.relativePath)
             guard FileManager.default.fileExists(atPath: fileURL.path) else {
                 await onLine("MISSING: \(entry.relativePath)")
                 throw TorrentVerifyError.missingFile(entry.relativePath)
+            }
+            guard isInside(fileURL, directory: baseDirectory),
+                  try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]).isRegularFile == true,
+                  try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize == entry.length else {
+                throw TorrentMetadataError.invalidTorrent("Unsafe path or incorrect file size: \(entry.relativePath)")
             }
             fileHandles.append((try FileHandle(forReadingFrom: fileURL), entry.length))
         }
@@ -172,6 +188,7 @@ enum TorrentService {
 
         var badPieces: [Int] = []
         for (index, expectedHash) in metadata.pieceHashes.enumerated() {
+            try Task.checkCancellation()
             let chunk = try readPiece(upTo: metadata.pieceLength)
             let matches = SHA1.digest(of: chunk) == expectedHash
             if !matches {

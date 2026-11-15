@@ -32,16 +32,16 @@ enum Mp3SourceDetector {
 
     static func detect(input: URL, onLine: @escaping LogSink) async throws -> Mp3SourceDetectionResult {
         var tempDir: URL?
+        defer { if let tempDir { try? FileManager.default.removeItem(at: tempDir) } }
         let wavURL: URL
         if AudioFormat(fileExtension: input.pathExtension) == .wav {
             wavURL = input
         } else {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            wavURL = try await AudioService.decodeToWav(input: input, outputDirectory: dir, onLine: onLine)
             tempDir = dir
+            wavURL = try await AudioService.decodeToWav(input: input, outputDirectory: dir, onLine: onLine)
         }
-        defer { if let tempDir { try? FileManager.default.removeItem(at: tempDir) } }
 
         let pcm = try WavPCMReader.read(wavURL)
         await onLine("Analyzing spectrum of \(pcm.samples.count) samples at \(Int(pcm.sampleRate)) Hz...")
@@ -83,6 +83,7 @@ enum Mp3SourceDetector {
 
         var offset = 0
         while offset + fftSize <= samples.count && blockCount < maxBlocks {
+            try Task.checkCancellation()
             var windowed = [Float](repeating: 0, count: fftSize)
             samples.withUnsafeBufferPointer { buf in
                 vDSP_vmul(buf.baseAddress! + offset, 1, window, 1, &windowed, 1, vDSP_Length(fftSize))
@@ -120,7 +121,7 @@ enum Mp3SourceDetector {
         // find where energy first rises above the noise floor.
         var peak: Float = 0
         vDSP_maxv(averagedMagnitudes, 1, &peak, vDSP_Length(fftSize / 2))
-        guard peak > 0 else { return sampleRate / 2 }
+        guard peak > 0 else { throw Mp3SourceDetectorError.unreadableWav("Not enough signal to assess the source.") }
 
         let floorRatio: Float = 0.0005 // ~ -33 dB relative to peak
         let threshold = peak * floorRatio
@@ -154,7 +155,8 @@ enum WavPCMReader {
         }
 
         var offset = 12
-        var sampleRate: UInt32 = 44100
+        var pcmFormat: UInt16?
+        var sampleRate: UInt32 = 0
         var bitsPerSample: UInt16 = 16
         var channels: UInt16 = 2
         var dataRange: Range<Int>?
@@ -166,19 +168,27 @@ enum WavPCMReader {
             let chunkSize = Int(data[offset+4..<offset+8].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
             let chunkStart = offset + 8
 
-            if chunkID == Data("fmt ".utf8), chunkStart + 16 <= data.count {
+            if chunkID == Data("fmt ".utf8), chunkSize >= 16, chunkStart + 16 <= data.count {
+                pcmFormat = data[chunkStart..<chunkStart+2].withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
+                if pcmFormat == 0xfffe, chunkSize >= 40, chunkSize <= data.count - chunkStart,
+                   data[chunkStart+24..<chunkStart+40].elementsEqual([1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]) {
+                    pcmFormat = 1
+                }
                 channels = data[chunkStart+2..<chunkStart+4].withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
                 sampleRate = data[chunkStart+4..<chunkStart+8].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
                 bitsPerSample = data[chunkStart+14..<chunkStart+16].withUnsafeBytes { $0.loadUnaligned(as: UInt16.self) }.littleEndian
             } else if chunkID == Data("data".utf8) {
-                let end = min(chunkStart + chunkSize, data.count)
-                dataRange = chunkStart..<end
+                guard chunkSize <= data.count - chunkStart else {
+                    throw Mp3SourceDetectorError.unreadableWav("The WAV data chunk is truncated.")
+                }
+                dataRange = chunkStart..<(chunkStart + chunkSize)
             }
 
             offset = chunkStart + chunkSize + (chunkSize % 2)
         }
 
-        guard let dataRange, bitsPerSample == 16, channels >= 1 else {
+        guard let dataRange, pcmFormat == 1, bitsPerSample == 16, channels >= 1, sampleRate > 0,
+              dataRange.count % (2 * Int(channels)) == 0 else {
             throw Mp3SourceDetectorError.unreadableWav("Only 16-bit PCM WAV is supported for spectral analysis.")
         }
 
@@ -189,6 +199,7 @@ enum WavPCMReader {
         pcmData.withUnsafeBytes { raw in
             let int16Buf = raw.bindMemory(to: Int16.self)
             for i in 0..<sampleCount {
+                if i % 4096 == 0, Task.isCancelled { break }
                 var sum: Int32 = 0
                 for c in 0..<Int(channels) {
                     sum += Int32(Int16(littleEndian: int16Buf[i * Int(channels) + c]))
@@ -197,6 +208,7 @@ enum WavPCMReader {
             }
         }
 
+        try Task.checkCancellation()
         return Result(samples: mono, sampleRate: Double(sampleRate))
     }
 }

@@ -76,8 +76,9 @@ final class AudioServiceTests: XCTestCase {
         XCTAssertEqual(result.lastPathComponent, "song.flac")
         XCTAssertTrue(FileManager.default.fileExists(atPath: wav.path), "the user's wav was deleted")
         XCTAssertEqual(try Data(contentsOf: wav), untouched, "the user's wav was overwritten")
-        XCTAssertNotEqual(try Data(contentsOf: flac), before, "the flac should have been re-encoded")
-        XCTAssertEqual(try dir.contents(), ["song.wav", "song.flac"])
+        XCTAssertEqual(try Data(contentsOf: flac), before, "the original flac must stay intact")
+        XCTAssertNotEqual(try Data(contentsOf: result), before, "the copy should have been re-encoded")
+        XCTAssertEqual(try dir.contents(), ["song.wav", "song.flac", "Soundcheck Output"])
     }
 
     func testDecodeRoundTripsBackToWav() async throws {

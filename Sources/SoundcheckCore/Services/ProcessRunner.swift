@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 struct ProcessResult {
     let exitCode: Int32
@@ -66,6 +67,44 @@ enum ProcessRunnerError: LocalizedError {
     }
 }
 
+private final class ProcessCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private let process: Process
+    private var cancelled = false
+
+    init(_ process: Process) { self.process = process }
+
+    func launch() throws {
+        try lock.withLock {
+            if cancelled { throw CancellationError() }
+            try process.run()
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            guard process.isRunning else { return }
+            signal(SIGTERM)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [self] in
+            lock.withLock {
+                if process.isRunning { signal(SIGKILL) }
+            }
+        }
+    }
+
+    func didCancel() -> Bool { lock.withLock { cancelled } }
+
+    private func signal(_ signal: Int32) {
+        let pid = process.processIdentifier
+        guard pid > 0 else { return }
+        // Foundation places the child in its own group. Some tools launch
+        // decoders of their own, so stop that group where it is available.
+        kill(getpgid(pid) == pid ? -pid : pid, signal)
+    }
+}
+
 /// Runs an external CLI tool and streams its combined stdout/stderr line by
 /// line to a callback, so the UI log can update live instead of waiting for
 /// the whole process to finish.
@@ -77,8 +116,10 @@ final class ProcessRunner {
         currentDirectory: URL? = nil,
         onOutputLine: @escaping LogSink = { _ in }
     ) async throws -> ProcessResult {
-        try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
+        let process = Process()
+        let cancellation = ProcessCancellation(process)
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { continuation in
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
             if let currentDirectory {
@@ -107,24 +148,39 @@ final class ProcessRunner {
             process.standardError = pipe
 
             let state = ProcessOutputState()
+            let reader = pipe.fileHandleForReading
+            let descriptor = reader.fileDescriptor
+            _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
+            let drainLock = NSLock()
+            @Sendable func drain() -> [String] {
+                var lines: [String] = []
+                var buffer = [UInt8](repeating: 0, count: 8192)
+                while true {
+                    let count = Darwin.read(descriptor, &buffer, buffer.count)
+                    if count < 0 && errno == EINTR { continue }
+                    guard count > 0 else { return lines }
+                    lines += state.consume(Data(buffer.prefix(count)))
+                }
+            }
 
-            pipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
-                let lines = state.consume(data)
-                guard !lines.isEmpty else { return }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
+            reader.readabilityHandler = { _ in
+                drainLock.withLock {
+                    let lines = drain()
+                    guard !lines.isEmpty else { return }
+                    DispatchQueue.main.async {
                         for line in lines { onOutputLine(line) }
                     }
                 }
             }
 
             process.terminationHandler = { proc in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                let trailing = state.consume(pipe.fileHandleForReading.availableData)
+                reader.readabilityHandler = nil
+                drainLock.lock()
+                defer { drainLock.unlock() }
+                let trailing = cancellation.didCancel() ? [] : drain()
                 let remaining = state.flush()
                 let result = ProcessResult(exitCode: proc.terminationStatus, output: state.value)
+                proc.terminationHandler = nil
                 // Resuming from the same main-queue block keeps the caller from
                 // logging its own result line ahead of the process's last lines.
                 DispatchQueue.main.async {
@@ -132,16 +188,25 @@ final class ProcessRunner {
                         for line in trailing { onOutputLine(line) }
                         if let remaining { onOutputLine(remaining) }
                     }
-                    continuation.resume(returning: result)
+                    if cancellation.didCancel() {
+                        continuation.resume(throwing: CancellationError())
+                    } else {
+                        continuation.resume(returning: result)
+                    }
                 }
             }
 
             do {
-                try process.run()
+                try cancellation.launch()
             } catch {
                 pipe.fileHandleForReading.readabilityHandler = nil
-                continuation.resume(throwing: ProcessRunnerError.launchFailed(error.localizedDescription))
+                process.terminationHandler = nil
+                continuation.resume(throwing: error is CancellationError
+                    ? error : ProcessRunnerError.launchFailed(error.localizedDescription))
             }
+          }
+        } onCancel: {
+            cancellation.cancel()
         }
     }
 }

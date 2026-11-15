@@ -9,7 +9,7 @@ import Foundation
 /// bytes differ. FFP/CFP/ST5 only differ in which source format they're
 /// conventionally used with (flac/ape/shn) — the underlying mechanism
 /// (decode, then shntool's PCM hash) is identical.
-public enum ChecksumFormat: String, CaseIterable, Identifiable {
+public enum ChecksumFormat: String, CaseIterable, Identifiable, Codable {
     case md5, sfv, ffp, cfp, st5
 
     public var id: String { rawValue }

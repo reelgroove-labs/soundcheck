@@ -13,6 +13,7 @@ enum AudioFormat: String, CaseIterable {
 enum JobStatus: Equatable {
     case pending
     case running
+    case interrupted
     case succeeded
     case skipped(String)
     case failed(String)
@@ -21,6 +22,7 @@ enum JobStatus: Equatable {
         switch self {
         case .pending: return "circle"
         case .running: return "arrow.triangle.2.circlepath"
+        case .interrupted: return "stop.circle"
         case .succeeded: return "checkmark.circle.fill"
         case .skipped: return "arrow.uturn.forward.circle.fill"
         case .failed: return "xmark.circle.fill"

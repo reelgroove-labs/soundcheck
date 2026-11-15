@@ -87,7 +87,7 @@ final class ChecksumServiceTests: XCTestCase {
         func hash(_ url: URL) throws -> String {
             let line = try String(contentsOf: url, encoding: .utf8)
                 .split(separator: "\n").first ?? ""
-            return String(line.split(separator: " ").first ?? "")
+            return line.contains(":") ? String(line.split(separator: ":").last ?? "") : String(line.split(separator: " ").first ?? "")
         }
         XCTAssertEqual(try hash(ffpLow), try hash(ffpHigh),
                        "identical audio must fingerprint identically regardless of encoding")
@@ -116,7 +116,7 @@ final class ChecksumServiceTests: XCTestCase {
 
         func hash(_ url: URL) throws -> String {
             let line = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").first ?? ""
-            return String(line.split(separator: " ").first ?? "")
+            return line.contains(":") ? String(line.split(separator: ":").last ?? "") : String(line.split(separator: " ").first ?? "")
         }
         XCTAssertFalse(try hash(ffp).isEmpty)
         XCTAssertEqual(try hash(ffp), try hash(cfp), "flac and ape of identical audio must fingerprint the same")

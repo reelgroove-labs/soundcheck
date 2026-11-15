@@ -19,6 +19,7 @@ enum CRC32 {
 
         var crc: UInt32 = 0xFFFFFFFF
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: 1 << 20) ?? Data()
             if chunk.isEmpty { break }
             for byte in chunk {

@@ -19,6 +19,57 @@ final class AppStateTests: XCTestCase {
         return state
     }
 
+    func testStopKeepsCompletedFilesAndRetryOnlyRunsRemainingFiles() async throws {
+        let dir = try TempDir()
+        let state = stateWith([dir.file("first.flac"), dir.file("second.flac"), dir.file("third.flac")])
+        var attempted: [String] = []
+        state.run("Test batch", over: state.files) { file in
+            attempted.append(file.fileName)
+            if file.fileName == "second.flac", attempted.count == 2 {
+                try await Task.sleep(for: .seconds(30))
+            }
+            return "OK"
+        }
+        for _ in 0..<100 where attempted.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(attempted, ["first.flac", "second.flac"])
+        state.stopBatch()
+        try await settle(state)
+        XCTAssertEqual(state.files.map(\.status), [.succeeded, .interrupted, .pending])
+        XCTAssertTrue(state.lastBatchReport?.contains("third.flac: Not processed") == true)
+        XCTAssertTrue(state.canRetryBatch)
+
+        state.retryLastBatch()
+        try await settle(state)
+        XCTAssertEqual(attempted, ["first.flac", "second.flac", "second.flac", "third.flac"])
+        XCTAssertEqual(state.files.map(\.status), [.succeeded, .succeeded, .succeeded])
+        XCTAssertTrue(state.lastBatchReport?.contains("first.flac: Succeeded — OK") == true)
+        XCTAssertFalse(state.canRetryBatch)
+    }
+
+    func testArchivePresetVerifiesFlacAndWritesFingerprintWithoutReplacingOlderArchive() async throws {
+        _ = try TestTools.require(.flac)
+        _ = try TestTools.require(.shntool)
+        let dir = try TempDir()
+        let input = dir.file("new.wav")
+        let source = WavFixture.sine()
+        try source.write(to: input)
+        let existing = dir.url.appendingPathComponent("FLAC Archive/checksum.ffp")
+        try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "older archive".write(to: existing, atomically: true, encoding: .utf8)
+        let state = stateWith([input])
+
+        XCTAssertTrue(state.encodeFiles(options: EncodePreset.archive.options))
+        try await settle(state)
+
+        XCTAssertEqual(try Data(contentsOf: input), source)
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "older archive")
+        let fingerprint = existing.deletingLastPathComponent().appendingPathComponent("checksum-2.ffp")
+        XCTAssertTrue(try String(contentsOf: fingerprint, encoding: .utf8).contains("new.flac"))
+        XCTAssertTrue(state.lastBatchReport?.contains("Created checksum-2.ffp") == true)
+    }
+
     // MARK: - Decoding
 
     /// Decoding a WAV produces no new file, so the source *is* the output.
@@ -29,7 +80,7 @@ final class AppStateTests: XCTestCase {
         try WavFixture.sine().write(to: wav)
 
         let state = stateWith([wav])
-        state.decodeFiles(options: DecodeOptions(outputMode: .sameAsSource, deleteSourceAfterDecode: true))
+        state.decodeFiles(options: DecodeOptions(outputMode: .sameAsSource))
         try await settle(state)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: wav.path), "the source wav was deleted")
@@ -39,7 +90,7 @@ final class AppStateTests: XCTestCase {
         }
     }
 
-    func testDecodesAFlacAndCanDeleteTheSource() async throws {
+    func testDecodesAFlacAndKeepsTheSource() async throws {
         _ = try TestTools.require(.flac)
         let dir = try TempDir()
         let wav = dir.file("song.wav")
@@ -50,12 +101,12 @@ final class AppStateTests: XCTestCase {
         try FileManager.default.removeItem(at: wav)
 
         let state = stateWith([flac])
-        state.decodeFiles(options: DecodeOptions(outputMode: .sameAsSource, deleteSourceAfterDecode: true))
+        state.decodeFiles(options: DecodeOptions(outputMode: .sameAsSource))
         try await settle(state)
 
         XCTAssertEqual(state.lastResultSummary, "Decode: 1 succeeded, 0 skipped, 0 failed")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: wav.path), "the decoded wav should be there")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: flac.path), "the source should have been deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("Soundcheck Output/song.wav").path), "the decoded wav should be there")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: flac.path), "the source must survive")
     }
 
     // MARK: - Encoding
@@ -79,7 +130,7 @@ final class AppStateTests: XCTestCase {
 
         XCTAssertEqual(state.lastResultSummary, "Encode: 2 succeeded, 0 skipped, 0 failed")
         for dir in [a, b] {
-            let sum = dir.file("checksum.md5")
+            let sum = dir.file("Soundcheck Output/checksum.md5")
             XCTAssertTrue(FileManager.default.fileExists(atPath: sum.path),
                           "no checksum in \(dir.url.lastPathComponent)")
             let lines = try String(contentsOf: sum, encoding: .utf8).split(separator: "\n")
@@ -102,16 +153,15 @@ final class AppStateTests: XCTestCase {
             outputMode: .sameAsSource,
             testAfterEncode: true,
             createChecksumAfter: true,
-            checksumFormatAfter: .cfp,
-            deleteSourceAfterEncode: true
+            checksumFormatAfter: .cfp
         ))
         try await settle(state)
 
         XCTAssertEqual(state.lastResultSummary, "Encode: 1 succeeded, 0 skipped, 0 failed")
         XCTAssertTrue(state.files[0].log.contains("Test: OK"), "the ape verify should have run and passed")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("song.ape").path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("checksum.cfp").path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: wav.path), "source should be gone after a verified encode")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("Soundcheck Output/song.ape").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("Soundcheck Output/checksum.cfp").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wav.path), "the source must survive a verified encode")
     }
 
     /// No integrity checker exists for MP3. That is not an encode failure.
@@ -133,7 +183,7 @@ final class AppStateTests: XCTestCase {
         XCTAssertEqual(state.lastResultSummary, "Encode: 1 succeeded, 0 skipped, 0 failed")
         XCTAssertEqual(state.files[0].status, .succeeded)
         XCTAssertTrue(state.files[0].log.contains("Test: skipped"))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("checksum.md5").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.file("Soundcheck Output/checksum.md5").path))
     }
 
     /// A failed integrity test means the output is bad: it must not count as
@@ -164,14 +214,13 @@ final class AppStateTests: XCTestCase {
             outputMode: .sameAsSource,
             testAfterEncode: true,
             createChecksumAfter: true,
-            checksumFormatAfter: .md5,
-            deleteSourceAfterEncode: true
+            checksumFormatAfter: .md5
         ))
         try await settle(state)
 
         XCTAssertEqual(state.lastResultSummary, "Encode: 0 succeeded, 0 skipped, 1 failed")
         XCTAssertTrue(FileManager.default.fileExists(atPath: wav.path), "the source was deleted despite a bad encode")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.file("checksum.md5").path),
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.file("Soundcheck Output/checksum.md5").path),
                        "a failed output must not be listed in a checksum file")
     }
 
@@ -180,46 +229,6 @@ final class AppStateTests: XCTestCase {
     func testMissingToolErrorNamesTheRealHomebrewFormula() {
         let message = AudioServiceError.toolMissing(.mac).localizedDescription
         XCTAssertTrue(message.contains("brew install mac"), "got: \(message)")
-    }
-
-    // MARK: - Delete confirmation
-
-    private final class ButtonProbe: NSObject {
-        var pressed: [String] = []
-        @objc func hit(_ sender: NSButton) { pressed.append(sender.title) }
-    }
-
-    private func press(_ characters: String, keyCode: UInt16, on alert: NSAlert, probe: ButtonProbe) -> [String] {
-        probe.pressed = []
-        let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-            context: nil, characters: characters, charactersIgnoringModifiers: characters,
-            isARepeat: false, keyCode: keyCode
-        )!
-        _ = alert.window.contentView?.performKeyEquivalent(with: event)
-        return probe.pressed
-    }
-
-    /// The dialog guards a delete, so Return must never confirm it: the
-    /// original version had Continue as the default button.
-    func testDeleteConfirmationCannotBeConfirmedWithReturn() {
-        _ = NSApplication.shared
-        let alert = AppState.unselectedDeleteAlert(count: 3, action: "encoding")
-        alert.layout()
-        let probe = ButtonProbe()
-        alert.buttons.forEach { $0.target = probe; $0.action = #selector(ButtonProbe.hit(_:)) }
-
-        XCTAssertEqual(alert.buttons.map(\.title), ["Continue", "Cancel"],
-                       "Continue must stay first: runModal maps it to alertFirstButtonReturn")
-        XCTAssertTrue(alert.buttons[0].hasDestructiveAction)
-        XCTAssertEqual(press("\r", keyCode: 36, on: alert, probe: probe), [], "Return must not confirm a delete")
-        XCTAssertEqual(press("\u{1b}", keyCode: 53, on: alert, probe: probe), ["Cancel"], "Escape must still cancel")
-    }
-
-    func testDeleteConfirmationWording() {
-        XCTAssertEqual(AppState.unselectedDeleteAlert(count: 1, action: "encoding").messageText, "Delete 1 source file?")
-        XCTAssertEqual(AppState.unselectedDeleteAlert(count: 4, action: "decoding").messageText, "Delete 4 source files?")
-        XCTAssertTrue(AppState.unselectedDeleteAlert(count: 4, action: "decoding").informativeText.contains("decoding"))
     }
 
     /// The sheets only close when a pass actually started; with nothing to do

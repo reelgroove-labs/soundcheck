@@ -1,6 +1,6 @@
 import Foundation
 
-enum ApeMode: Int, CaseIterable, Identifiable {
+enum ApeMode: Int, CaseIterable, Identifiable, Codable {
     case fast = 1000
     case normal = 2000
     case high = 3000
@@ -20,7 +20,7 @@ enum ApeMode: Int, CaseIterable, Identifiable {
     }
 }
 
-enum Mp3Quality: Identifiable, CaseIterable {
+enum Mp3Quality: Identifiable, CaseIterable, Codable {
     case vbrHigh    // -V0
     case vbrStandard // -V2
     case vbrSmall   // -V6
@@ -52,7 +52,7 @@ enum Mp3Quality: Identifiable, CaseIterable {
     }
 }
 
-enum EncodeTarget {
+enum EncodeTarget: Codable {
     case flac(compressionLevel: Int) // 0...8
     case ape(mode: ApeMode)
     case mp3(quality: Mp3Quality)

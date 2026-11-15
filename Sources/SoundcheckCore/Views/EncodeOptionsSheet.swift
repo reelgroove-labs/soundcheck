@@ -10,6 +10,8 @@ struct EncodeOptionsSheet: View {
     @ObservedObject var appState: AppState
     @Binding var isPresented: Bool
 
+    @State private var presetName = ""
+    @State private var showSavePreset = false
     @State private var formatChoice: EncodeFormatChoice = .flac
     @State private var flacLevel: Int
     @State private var apeMode: ApeMode
@@ -17,13 +19,11 @@ struct EncodeOptionsSheet: View {
 
     @State private var outputMode: OutputMode = .sameAsSource
     @State private var customDirectory: URL?
-    @State private var overwriteExisting = false
     @State private var keepForeignMetadata = false
 
     @State private var testAfterEncode = false
     @State private var createChecksumAfter = false
     @State private var checksumFormatAfter: ChecksumFormat = .md5
-    @State private var deleteSourceAfterEncode = false
 
     init(appState: AppState, isPresented: Binding<Bool>) {
         self.appState = appState
@@ -35,8 +35,22 @@ struct EncodeOptionsSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Encode Files")
-                .font(.headline)
+            HStack {
+                Text("Encode Files").font(.headline)
+                Spacer()
+                Menu("Presets") {
+                    Button(EncodePreset.archive.name) { apply(EncodePreset.archive.options) }
+                    ForEach(appState.encodePresets) { preset in
+                        Button(preset.name) { apply(preset.options) }
+                    }
+                    Divider()
+                    Button("Save as preset…") {
+                        presetName = ""
+                        showSavePreset = true
+                    }
+                }
+                .fixedSize()
+            }
 
             GroupBox("Encoding options") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -66,11 +80,25 @@ struct EncodeOptionsSheet: View {
             GroupBox("Output settings") {
                 VStack(alignment: .leading, spacing: 8) {
                     Picker("", selection: Binding(
-                        get: { outputMode == .sameAsSource ? 0 : 1 },
-                        set: { outputMode = $0 == 0 ? .sameAsSource : .customDirectory(customDirectory ?? appState.selectedFiles.first?.url.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser) }
+                        get: {
+                            switch outputMode {
+                            case .sameAsSource: return 0
+                            case .customDirectory: return 1
+                            case .archiveFolder: return 2
+                            }
+                        },
+                        set: {
+                            switch $0 {
+                            case 0: outputMode = .sameAsSource
+                            case 2: outputMode = .archiveFolder
+                            default:
+                                outputMode = .customDirectory(customDirectory ?? appState.selectedFiles.first?.url.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser)
+                            }
+                        }
                     )) {
-                        Text("Save encoded files to source directory").tag(0)
+                        Text("Save in Soundcheck Output beside each source").tag(0)
                         Text("Encode to this directory:").tag(1)
+                        Text("Save to FLAC Archive beside each source").tag(2)
                     }
                     .pickerStyle(.radioGroup)
 
@@ -85,7 +113,6 @@ struct EncodeOptionsSheet: View {
                         }
                     }
 
-                    Toggle("Overwrite existing target files", isOn: $overwriteExisting)
                 }
                 .padding(8)
             }
@@ -101,7 +128,6 @@ struct EncodeOptionsSheet: View {
                         .frame(width: 90)
                         .disabled(!createChecksumAfter)
                     }
-                    Toggle("Delete source files", isOn: $deleteSourceAfterEncode)
                 }
                 .padding(8)
             }
@@ -119,6 +145,33 @@ struct EncodeOptionsSheet: View {
         }
         .padding(20)
         .frame(width: 440)
+        .alert("Save encoding preset", isPresented: $showSavePreset) {
+            TextField("Preset name", text: $presetName)
+            Button("Save") { appState.saveEncodePreset(name: presetName, options: currentOptions()) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saving with the same name updates that preset.")
+        }
+    }
+
+    private func apply(_ options: EncodeOptions) {
+        switch options.target {
+        case .flac(let level):
+            formatChoice = .flac
+            flacLevel = level
+        case .ape(let mode):
+            formatChoice = .ape
+            apeMode = mode
+        case .mp3(let quality):
+            formatChoice = .mp3
+            mp3Quality = quality
+        }
+        outputMode = options.outputMode
+        if case .customDirectory(let directory) = options.outputMode { customDirectory = directory }
+        keepForeignMetadata = options.keepForeignMetadata
+        testAfterEncode = options.testAfterEncode
+        createChecksumAfter = options.createChecksumAfter
+        checksumFormatAfter = options.checksumFormatAfter
     }
 
     private func currentOptions() -> EncodeOptions {
@@ -131,12 +184,10 @@ struct EncodeOptionsSheet: View {
         return EncodeOptions(
             target: target,
             outputMode: outputMode,
-            overwriteExisting: overwriteExisting,
             keepForeignMetadata: keepForeignMetadata,
             testAfterEncode: testAfterEncode,
             createChecksumAfter: createChecksumAfter,
-            checksumFormatAfter: checksumFormatAfter,
-            deleteSourceAfterEncode: deleteSourceAfterEncode
+            checksumFormatAfter: checksumFormatAfter
         )
     }
 
