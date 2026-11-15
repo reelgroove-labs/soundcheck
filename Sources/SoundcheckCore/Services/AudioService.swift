@@ -35,12 +35,15 @@ enum AudioService {
         input: URL,
         target: EncodeTarget,
         outputDirectory: URL?,
-        overwriteExisting: Bool = true,
+        overwriteExisting: Bool = false,
         keepForeignMetadata: Bool = false,
         validate: ((URL) async throws -> Void)? = nil,
         onLine: @escaping LogSink
     ) async throws -> URL {
         let outputURL = makeOutputURL(for: input, newExtension: target.outputExtension, outputDirectory: outputDirectory)
+        guard resolvedFilesystemPath(input) != resolvedFilesystemPath(outputURL) else {
+            throw AudioServiceError.alreadyExists("Choose a separate output for \(input.lastPathComponent).")
+        }
         try await stageOutput(outputURL, overwriteExisting: overwriteExisting) { staged in
             switch target {
             case .flac(let level):
@@ -86,7 +89,7 @@ enum AudioService {
     static func decodeToWav(
         input: URL,
         outputDirectory: URL?,
-        overwriteExisting: Bool = true,
+        overwriteExisting: Bool = false,
         decodeThroughErrors: Bool = false,
         keepForeignMetadata: Bool = false,
         validate: ((URL) async throws -> Void)? = nil,
@@ -109,7 +112,7 @@ enum AudioService {
     private static func ensureWav(
         _ input: URL,
         outputDirectory: URL? = nil,
-        overwriteExisting: Bool = true,
+        overwriteExisting: Bool = false,
         decodeThroughErrors: Bool = false,
         keepForeignMetadata: Bool = false,
         validate: ((URL) async throws -> Void)? = nil,
@@ -257,7 +260,7 @@ enum AudioService {
     private static func runOrThrow(_ executable: String, _ arguments: [String], onLine: @escaping LogSink) async throws {
         let result = try await ProcessRunner.run(executable: executable, arguments: arguments, onOutputLine: onLine)
         if result.exitCode != 0 {
-            throw AudioServiceError.processFailed("\((executable as NSString).lastPathComponent) exited with status \(result.exitCode)")
+            throw AudioServiceError.processFailed(result.failureMessage(tool: (executable as NSString).lastPathComponent))
         }
     }
 
@@ -303,20 +306,33 @@ enum AudioService {
         try Task.checkCancellation()
         try checkOverwrite(output, overwriteExisting: overwriteExisting)
         let manager = FileManager.default
-        let directory = output.deletingLastPathComponent()
+        let directory = resolvedFilesystemPath(output.deletingLastPathComponent())
+        let destination = directory.appendingPathComponent(output.lastPathComponent)
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
         let scratch = directory.appendingPathComponent(".soundcheck-\(UUID().uuidString)", isDirectory: true)
-        try manager.createDirectory(at: scratch, withIntermediateDirectories: false)
-        defer { try? manager.removeItem(at: scratch) }
+        try manager.createDirectory(at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let identity = try FileManager.default.attributesOfItem(atPath: scratch.path)
+        guard let inode = identity[.systemFileNumber] as? NSNumber,
+              let device = identity[.systemNumber] as? NSNumber else {
+            throw AudioServiceError.processFailed("Could not identify the output staging folder.")
+        }
+        func ownsScratch() -> Bool {
+            guard let attrs = try? manager.attributesOfItem(atPath: scratch.path) else { return false }
+            return attrs[.type] as? FileAttributeType == .typeDirectory
+                && attrs[.systemFileNumber] as? NSNumber == inode
+                && attrs[.systemNumber] as? NSNumber == device
+        }
+        defer { if ownsScratch() { try? manager.removeItem(at: scratch) } }
         let staged = scratch.appendingPathComponent(output.lastPathComponent)
         try await write(staged)
         try Task.checkCancellation()
 
+        guard ownsScratch() else { throw AudioServiceError.processFailed("The output staging folder changed during processing.") }
         if overwriteExisting {
-            guard rename(staged.path, output.path) == 0 else {
+            guard rename(staged.path, destination.path) == 0 else {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
-        } else if renamex_np(staged.path, output.path, UInt32(RENAME_EXCL)) != 0 {
+        } else if renamex_np(staged.path, destination.path, UInt32(RENAME_EXCL)) != 0 {
             let failure = errno
             if failure == EEXIST { try checkOverwrite(output, overwriteExisting: false) }
             throw POSIXError(POSIXErrorCode(rawValue: failure) ?? .EIO)

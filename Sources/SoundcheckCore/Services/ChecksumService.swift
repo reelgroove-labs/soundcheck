@@ -120,8 +120,12 @@ enum ChecksumService {
         var entries: [ChecksumEntry] = []
 
         for rawLine in text.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix(";") || line.hasPrefix("#") { continue }
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let isFfpEntry = format == .ffp && rawLine.lastIndex(of: ":").map {
+                rawLine[rawLine.index(after: $0)...].trimmingCharacters(in: .whitespaces).count == 32
+            } == true
+            if trimmed.isEmpty || (!isFfpEntry && (trimmed.hasPrefix(";") || trimmed.hasPrefix("#"))) { continue }
+            let line = format == .sfv ? trimmed : String(rawLine)
 
             let invalid = ChecksumServiceError.parseFailed("Invalid checksum entry: \(line)")
             let name: String
@@ -130,16 +134,15 @@ enum ChecksumService {
                 guard let split = line.lastIndex(where: \.isWhitespace) else { throw invalid }
                 name = line[..<split].trimmingCharacters(in: .whitespaces)
                 hash = String(line[line.index(after: split)...])
-            } else if format == .ffp, let colon = line.lastIndex(of: ":"),
-                      line[line.index(after: colon)...].count == 32 {
+            } else if isFfpEntry, let colon = line.lastIndex(of: ":") {
                 name = String(line[..<colon])
-                hash = String(line[line.index(after: colon)...])
+                hash = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             } else {
                 let parts = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
                 guard parts.count == 2 else { throw invalid }
                 hash = String(parts[0])
-                let file = parts[1].trimmingCharacters(in: .whitespaces)
-                name = file.hasPrefix("*") ? String(file.dropFirst()) : file
+                let file = parts[1].drop(while: \.isWhitespace)
+                name = file.hasPrefix("*") ? String(file.dropFirst()) : String(file)
             }
             guard hash.count == (format == .sfv ? 8 : 32), hash.utf8.allSatisfy({
                 (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
@@ -165,20 +168,11 @@ enum ChecksumService {
             throw AudioServiceError.toolMissing(.shntool)
         }
 
-        let format = AudioFormat(fileExtension: file.pathExtension)
-        var tempDir: URL?
-        defer { if let tempDir { try? FileManager.default.removeItem(at: tempDir) } }
-        let wavURL: URL
-        if format == .wav {
-            wavURL = file
-        } else {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            tempDir = dir
-            wavURL = try await AudioService.decodeToWav(input: file, outputDirectory: dir, onLine: onLine)
+        let result = try await AudioService.withLocalCopy(of: file) { copy in
+            let wavURL = try await AudioService.decodeToWav(input: copy, outputDirectory: nil,
+                                                           overwriteExisting: false, onLine: onLine)
+            return try await ProcessRunner.run(executable: shntool, arguments: ["hash", "-m", wavURL.path], onOutputLine: onLine)
         }
-
-        let result = try await ProcessRunner.run(executable: shntool, arguments: ["hash", "-m", wavURL.path])
         guard result.exitCode == 0,
               let hash = result.output.split(whereSeparator: \.isNewline).lazy.compactMap({ line in
                   line.split(whereSeparator: \.isWhitespace).first

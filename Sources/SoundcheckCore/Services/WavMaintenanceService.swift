@@ -90,11 +90,13 @@ enum WavMaintenanceService {
         }
 
         func line(after prefix: String) -> String? {
-            result.output.split(separator: "\n").first { $0.trimmingCharacters(in: .whitespaces).hasPrefix(prefix) }
-                .map { $0.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces) }
+            result.output.split(whereSeparator: \.isNewline).lazy
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { $0.hasPrefix(prefix) }
+                .map { $0.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces) }
         }
 
-        guard let cdQualityText = line(after: "CD quality:") else {
+        guard let cdQualityText = line(after: "CD quality:"), cdQualityText.hasPrefix("yes") || cdQualityText.hasPrefix("no") else {
             throw WavMaintenanceError.unreadableFormat("Couldn't read shntool's CD-quality report for \(input.lastPathComponent).")
         }
         let cdQuality = cdQualityText.hasPrefix("yes")
@@ -130,10 +132,13 @@ enum WavMaintenanceService {
                 + extraArguments + [input.path]
             let result = try await ProcessRunner.run(executable: shntool, arguments: args, onOutputLine: onLine)
             guard result.exitCode == 0 else {
-                if result.output.contains("skipping") {
+                let harmless = mode == "fix"
+                    ? "shntool [fix]: error: everything seems fine, no need for fixing"
+                    : "shntool [strip]: warning: file already has a canonical header and no extra RIFF chunks -- skipping."
+                if result.output.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces) == harmless {
                     throw AudioServiceError.alreadyExists("\(input.lastPathComponent) already fine — nothing to do")
                 }
-                throw AudioServiceError.processFailed("shntool \(mode) exited with status \(result.exitCode)")
+                throw AudioServiceError.processFailed(result.failureMessage(tool: "shntool \(mode)"))
             }
         }
         return output

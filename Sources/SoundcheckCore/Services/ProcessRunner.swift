@@ -4,6 +4,12 @@ import Darwin
 struct ProcessResult {
     let exitCode: Int32
     let output: String
+
+    func failureMessage(tool: String) -> String {
+        let detail = output.split(whereSeparator: \.isNewline).suffix(4).joined(separator: "\n")
+        let summary = "\(tool) exited with status \(exitCode)"
+        return detail.isEmpty ? summary : summary + ": " + String(detail.suffix(1200))
+    }
 }
 
 /// A destination for streamed log lines. Main-actor-isolated because every
@@ -71,6 +77,7 @@ private final class ProcessCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private let process: Process
     private var cancelled = false
+    private var processGroup: Int32?
 
     init(_ process: Process) { self.process = process }
 
@@ -78,30 +85,39 @@ private final class ProcessCancellation: @unchecked Sendable {
         try lock.withLock {
             if cancelled { throw CancellationError() }
             try process.run()
+            let pid = process.processIdentifier
+            if getpgid(pid) == pid { processGroup = pid }
         }
     }
 
     func cancel() {
         lock.withLock {
             cancelled = true
-            guard process.isRunning else { return }
             signal(SIGTERM)
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) { [self] in
             lock.withLock {
-                if process.isRunning { signal(SIGKILL) }
+                signal(SIGKILL)
             }
         }
     }
 
     func didCancel() -> Bool { lock.withLock { cancelled } }
 
+    func finish() -> Bool {
+        lock.withLock {
+            if cancelled { signal(SIGKILL) }
+            processGroup = nil
+            return cancelled
+        }
+    }
+
     private func signal(_ signal: Int32) {
-        let pid = process.processIdentifier
-        guard pid > 0 else { return }
-        // Foundation places the child in its own group. Some tools launch
-        // decoders of their own, so stop that group where it is available.
-        kill(getpgid(pid) == pid ? -pid : pid, signal)
+        if let processGroup {
+            kill(-processGroup, signal)
+        } else if process.isRunning {
+            kill(process.processIdentifier, signal)
+        }
     }
 }
 
@@ -188,7 +204,7 @@ final class ProcessRunner {
                         for line in trailing { onOutputLine(line) }
                         if let remaining { onOutputLine(remaining) }
                     }
-                    if cancellation.didCancel() {
+                    if cancellation.finish() {
                         continuation.resume(throwing: CancellationError())
                     } else {
                         continuation.resume(returning: result)
