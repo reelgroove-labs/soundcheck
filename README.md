@@ -1,17 +1,16 @@
 # Soundcheck
 
-A lossless audio toolkit for macOS, the successor to Trader's Little Helper. Drop in your
-audio files and encode, decode, verify, checksum and share them from one window: FLAC,
-APE, MP3 and WAV, fingerprints and checksum files, WAV sector-boundary fixes, MP3-source
-detection and torrent creation and verification.
+A macOS toolkit for lossless audio. Encode and verify recordings, create checksums
+and fingerprints, fix WAV sector boundaries and check for signs of a lossy source.
 
-![Soundcheck](Artwork/Soundcheck.png)
+![Soundcheck app icon, an analog VU meter on a burgundy background](Artwork/Soundcheck.png)
 
-## Version 1.0.0
+## Latest release
 
-The first release under the Soundcheck name. Apple Silicon, macOS 14 or later. The app is
-signed locally (ad hoc) and not notarized by Apple. Soundcheck uses the standard command
-line tools for the actual audio work; you install those separately.
+[Download Soundcheck and see what's new](https://github.com/reprise-labs/soundcheck/releases/latest).
+
+Apple Silicon, macOS 14 or later. The app is signed locally and is not notarized by
+Apple. Soundcheck uses standard command-line tools for audio processing.
 
 ## Installation
 

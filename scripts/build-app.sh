@@ -12,7 +12,6 @@ APP="build/Soundcheck.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Soundcheck"
-# Same theater-masks icon as Encore (/Applications/Encore.app).
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Resources/VERSION is the single source of truth for the app's version —
