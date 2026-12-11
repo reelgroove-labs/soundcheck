@@ -10,6 +10,8 @@ integrity, create checksums and fingerprints, and prepare audio folders for shar
 
 Apple Silicon · macOS 14 or later · Uses Homebrew audio tools
 
+![Soundcheck showing successful integrity checks for three example WAV tracks](Artwork/Workspace.jpg)
+
 ## Install
 
 1. Install the audio and torrent tools with [Homebrew](https://brew.sh/):
