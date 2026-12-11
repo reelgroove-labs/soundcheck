@@ -24,6 +24,18 @@ final class Mp3SourceDetectorTests: XCTestCase {
         XCTAssertThrowsError(try WavPCMReader.read(bogus))
     }
 
+    func testPurePcmTonesAreInconclusive() async throws {
+        let dir = try TempDir()
+        for hz in [440.0, 16_000.0, 21_200.0] {
+            let wav = dir.file("tone-\(Int(hz)).wav")
+            try WavFixture.pureTone(hz: hz, frames: 44100).write(to: wav)
+
+            let result = try await Mp3SourceDetector.detect(input: wav, onLine: discardLog)
+            XCTAssertFalse(result.likelyLossyTranscode, "Pure \(hz) Hz tone flagged as lossy")
+            XCTAssertTrue(result.summary.contains("Inconclusive"), result.summary)
+        }
+    }
+
     /// Full-spectrum noise keeps energy up to Nyquist, which is what the
     /// detector reads as "not a lossy source".
     func testNoiseIsNotFlaggedAsLossy() async throws {

@@ -46,15 +46,19 @@ enum Mp3SourceDetector {
         let pcm = try WavPCMReader.read(wavURL)
         await onLine("Analyzing spectrum of \(pcm.samples.count) samples at \(Int(pcm.sampleRate)) Hz...")
 
-        let cutoff = try spectralCutoff(samples: pcm.samples, sampleRate: pcm.sampleRate)
+        let spectrum = try analyzeSpectrum(samples: pcm.samples, sampleRate: pcm.sampleRate)
+        let cutoff = spectrum.cutoffHz
         let nyquist = pcm.sampleRate / 2
-        // A cutoff comfortably below Nyquist (roughly 90%) is the classic
-        // lossy-encoder low-pass signature.
-        let likelyLossy = cutoff < nyquist * 0.9
+        let likelyLossy = spectrum.hasDistributedEnergy && cutoff < nyquist * 0.9
 
-        let summary = likelyLossy
-            ? "Spectral energy drops sharply at ~\(Int(cutoff)) Hz (Nyquist is \(Int(nyquist)) Hz) — consistent with a lossy-encoded source."
-            : "Spectral content extends to ~\(Int(cutoff)) Hz, close to Nyquist (\(Int(nyquist)) Hz) — consistent with a lossless source."
+        let summary: String
+        if !spectrum.hasDistributedEnergy {
+            summary = "Inconclusive — the signal is too narrow-band to assess its source."
+        } else if likelyLossy {
+            summary = "Spectral energy drops sharply at ~\(Int(cutoff)) Hz (Nyquist is \(Int(nyquist)) Hz) — consistent with a lossy-encoded source."
+        } else {
+            summary = "Spectral content extends to ~\(Int(cutoff)) Hz, close to Nyquist (\(Int(nyquist)) Hz) — no clear lossy cutoff detected."
+        }
 
         return Mp3SourceDetectionResult(
             fileName: input.lastPathComponent,
@@ -65,7 +69,9 @@ enum Mp3SourceDetector {
         )
     }
 
-    private static func spectralCutoff(samples: [Float], sampleRate: Double) throws -> Double {
+    private static func analyzeSpectrum(
+        samples: [Float], sampleRate: Double
+    ) throws -> (cutoffHz: Double, hasDistributedEnergy: Bool) {
         let fftSize = 8192
         let log2n = vDSP_Length(log2(Double(fftSize)))
         guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
@@ -126,17 +132,25 @@ enum Mp3SourceDetector {
         let floorRatio: Float = 0.0005 // ~ -33 dB relative to peak
         let threshold = peak * floorRatio
 
-        var cutoffBin = fftSize / 2 - 1
-        var bin = fftSize / 2 - 1
-        while bin > 0 {
-            if averagedMagnitudes[bin] > threshold {
-                cutoffBin = bin
-                break
-            }
-            bin -= 1
-        }
+        let cutoffBin = averagedMagnitudes.indices.dropFirst().last {
+            averagedMagnitudes[$0] > threshold
+        } ?? 0
 
-        return Double(cutoffBin) * sampleRate / Double(fftSize)
+        // A single tone also falls sharply, but has no sustained spectral
+        // content leading up to that edge. Look for activity across the
+        // upper octave. Use a lower threshold here to count quieter harmonics.
+        let octaveStart = cutoffBin / 2
+        let octaveWidth = cutoffBin - octaveStart
+        let bandCount = 4
+        let supportThreshold = peak * 0.00002
+        let activeBands = (0..<bandCount).filter { band in
+            let start = octaveStart + octaveWidth * band / bandCount
+            let end = octaveStart + octaveWidth * (band + 1) / bandCount
+            return averagedMagnitudes[start..<end].contains { $0 > supportThreshold }
+        }.count
+
+        let cutoffHz = Double(cutoffBin) * sampleRate / Double(fftSize)
+        return (cutoffHz, activeBands >= 3)
     }
 }
 

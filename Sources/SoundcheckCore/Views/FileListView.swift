@@ -42,7 +42,7 @@ struct FileListView: View {
             } else {
                 List {
                     ForEach(appState.files) { file in
-                        FileRow(file: file)
+                        FileRow(file: file, isBusy: appState.isBusy) { appState.setFileSelected(file, to: $0) }
                     }
                 }
                 .listStyle(.inset)
@@ -100,12 +100,17 @@ extension NSItemProvider {
 
 private struct FileRow: View {
     @ObservedObject var file: AudioFile
+    let isBusy: Bool
+    let select: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
-            Toggle(isOn: $file.isSelected) { EmptyView() }
+            Toggle(isOn: Binding(get: { file.isSelected }, set: select)) {
+                Text("Select \(file.fileName)")
+            }
                 .toggleStyle(.checkbox)
                 .labelsHidden()
+                .disabled(isBusy)
 
             statusIcon
 

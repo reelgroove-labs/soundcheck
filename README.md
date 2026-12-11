@@ -22,6 +22,11 @@ Download `Soundcheck.zip` from [Releases](https://github.com/reprise-labs/soundc
 3. Open Soundcheck the first time with **right-click → Open**. Because the app isn't
    notarized, a plain double-click refuses to open it.
 
+Soundcheck 1.1.2 and later check for signed updates with
+[Sparkle](https://sparkle-project.org/). Choose **Soundcheck → Check for Updates…**
+to check manually. Install 1.1.2 or newer once from GitHub if you are upgrading
+from an earlier version.
+
 Soundcheck only touches files you pick yourself (drag and drop or *Add…*), so it doesn't
 need Full Disk Access.
 
@@ -78,3 +83,14 @@ services, the tool locator, drag and drop, and an end-to-end journey through the
 Soundcheck is a separate project alongside [Reprise](https://github.com/reprise-labs/reprise)
 and [Sleeve](https://github.com/reprise-labs/sleeve). Each app has its own versions and
 downloads.
+
+
+## Publishing an update
+
+1. Bump `Resources/VERSION`, run `swift test`, and build with `./scripts/build-app.sh`.
+2. Run `sh scripts/prepare-update.sh <output-directory> <release-notes-file>` on
+   the release Mac. This uses the Sparkle signing key in Keychain under
+   account `soundcheck`.
+3. Publish `Soundcheck.zip` at the matching version tag on GitHub and confirm the
+   download matches the signed ZIP. Then commit the generated `appcast.xml` to
+   the repository root and push it to `main`.

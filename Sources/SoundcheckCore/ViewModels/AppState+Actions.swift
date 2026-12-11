@@ -38,13 +38,14 @@ extension AppState {
                     self?.appendLog($0)
                 }
                 writtenChecksums[directory] = inputs
+                self?.recordOutput(checksum)
                 reports.append("Created \(checksum.lastPathComponent) in \(directory.lastPathComponent)")
             }
             return reports.joined(separator: "\n")
         } : nil
 
         appendLog("Target: \(options.target.outputExtension.uppercased())")
-        run("Encode", over: targetFiles, finish: finish) { file in
+        run("Encode", over: targetFiles, finish: finish) { [weak self] file in
             let output = try await AudioService.withLocalCopy(of: file.url) { copy in
                 try await AudioService.encode(
                     input: copy,
@@ -66,6 +67,7 @@ extension AppState {
                 ) { file.appendLog($0) }
             }
             outputs.append(output)
+            self?.recordOutput(output)
             return "Encoded → \(output.path)"
         }
         return true
@@ -77,7 +79,7 @@ extension AppState {
         guard !isBusy, !targetFiles.isEmpty else { return false }
         guard validateDestinations(targetFiles, mode: options.outputMode, extension: "wav",
                                    skipsWav: true) else { return false }
-        run("Decode", over: targetFiles) { file in
+        run("Decode", over: targetFiles) { [weak self] file in
             guard file.format != .wav else { throw AudioServiceError.alreadyExists("already a WAV") }
             let output = try await AudioService.withLocalCopy(of: file.url) { copy in
                 try await AudioService.decodeToWav(
@@ -92,6 +94,7 @@ extension AppState {
                     } : nil
                 ) { file.appendLog($0) }
             }
+            self?.recordOutput(output)
             return "Decoded → \(output.path)"
         }
         return true
@@ -106,6 +109,7 @@ extension AppState {
             let key = destinationKey(output)
             guard outputs.insert(key).inserted, !inputs.contains(key) else {
                 let message = "Output conflict: \(output.path). Choose a different output folder or rename the source files."
+                resetOutputLocations()
                 lastResultSummary = message
                 appendLog(message)
                 return false
@@ -120,8 +124,9 @@ extension AppState {
 
     public func reencodeFlac() {
         let level = flacLevel
-        run("Re-encode FLAC", over: selectedFiles) { file in
+        run("Re-encode FLAC", over: selectedFiles) { [weak self] file in
             let url = try await AudioService.reencodeFlac(input: file.url, compressionLevel: level) { file.appendLog($0) }
+            self?.recordOutput(url)
             return "Re-encoded → \(url.path)"
         }
     }
@@ -158,6 +163,7 @@ extension AppState {
 
         runStandalone("Create \(format.label)") { [self] in
             try await ChecksumService.create(format: format, files: targetFiles.map(\.url), outputURL: outputURL) { self.appendLog($0) }
+            recordOutput(outputURL)
             lastResultSummary = "Created \(outputURL.lastPathComponent)"
             appendLog(lastResultSummary!)
         }
@@ -193,19 +199,21 @@ extension AppState {
     }
 
     public func fixSectorBoundary() {
-        run("Fix Sector Boundary", over: selectedFiles) { file in
+        run("Fix Sector Boundary", over: selectedFiles) { [weak self] file in
             let url = try await AudioService.withLocalCopy(of: file.url) { copy in
                 try await WavMaintenanceService.fixSectorBoundary(input: copy, outputDirectory: OutputMode.sameAsSource.resolve(relativeTo: file.url)) { file.appendLog($0) }
             }
+            self?.recordOutput(url)
             return "Fixed → \(url.lastPathComponent)"
         }
     }
 
     public func rewriteCanonicalHeader() {
-        run("Rewrite Canonical Header", over: selectedFiles) { file in
+        run("Rewrite Canonical Header", over: selectedFiles) { [weak self] file in
             let url = try await AudioService.withLocalCopy(of: file.url) { copy in
                 try await WavMaintenanceService.rewriteCanonicalHeader(input: copy, removeExtraChunks: true, outputDirectory: OutputMode.sameAsSource.resolve(relativeTo: file.url)) { file.appendLog($0) }
             }
+            self?.recordOutput(url)
             return "Rewritten → \(url.lastPathComponent)"
         }
     }
@@ -244,6 +252,7 @@ extension AppState {
                 pieceLengthExponent: pieceLengthExponent,
                 outputURL: outputURL
             ) { self.appendLog($0) }
+            recordOutput(outputURL)
             lastResultSummary = "Created \(outputURL.lastPathComponent)"
             appendLog(lastResultSummary!)
         }

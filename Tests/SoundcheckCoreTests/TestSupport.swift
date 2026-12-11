@@ -43,6 +43,12 @@ enum WavFixture {
         }
     }
 
+    static func pureTone(hz: Double, frames: Int) -> Data {
+        build(frames: frames, extraChunk: false) { i in
+            Int16((3000 * sin(2 * .pi * hz * Double(i) / 44100)).rounded())
+        }
+    }
+
     /// Full-spectrum noise, for the lossy-source detector: a real lossless
     /// master keeps energy right up to Nyquist.
     static func noise(frames: Int) -> Data {

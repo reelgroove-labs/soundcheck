@@ -11,7 +11,7 @@ APP_DST="/Applications/Soundcheck.app"
 
 rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
-codesign --force --sign - "$APP_DST"
+codesign --verify --deep --strict "$APP_DST"
 
 pkill -x "Soundcheck" 2>/dev/null || true
 sleep 1

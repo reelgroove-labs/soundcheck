@@ -1,12 +1,5 @@
 import SwiftUI
 
-/// Matches the real Trader's Little Helper's actual navigation: actions live
-/// in the menu bar (Format/Checksum/Torrent/Analysis/Tools — see
-/// SoundcheckApp's `.commands`), not a persistent button sidebar. The sidebar
-/// version was tried and repeatedly hit the same wall — on a 13" MacBook the
-/// button list either needed scrolling or ate most of the window — because
-/// unlike a menu, it always costs window space whether or not it's in use.
-/// This view is now just the file list (full width) and the log.
 struct ContentView: View {
     @ObservedObject var appState: AppState
 
@@ -17,6 +10,8 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
                 .background(.quaternary)
+            actionBar
+            Divider()
             FileListView(appState: appState)
                 .frame(maxHeight: .infinity)
             Divider()
@@ -36,6 +31,9 @@ struct ContentView: View {
                             .help(appState.lastResultSummary ?? "")
                         Spacer()
                         if !appState.isBusy {
+                            if !appState.lastOutputURLs.isEmpty {
+                                Button("Show in Finder") { appState.revealLastOutputs() }
+                            }
                             if appState.canRetryBatch {
                                 Button("Retry remaining") { appState.retryLastBatch() }
                             }
@@ -60,4 +58,60 @@ struct ContentView: View {
             TorrentSheet(appState: appState, isPresented: $appState.showTorrentSheet)
         }
     }
+
+    private var actionBar: some View {
+        let disabled = appState.isBusy || appState.files.isEmpty
+
+        return HStack(spacing: 8) {
+            Menu("Convert") {
+                Button("Encode…") { appState.showEncodeSheet = true }
+                Button("Decode…") { appState.showDecodeSheet = true }
+                Button("Re-encode FLAC") { appState.reencodeFlac() }
+            }
+            .disabled(disabled)
+
+            Menu("Check") {
+                Button("Test Integrity") { appState.testIntegrity() }
+                Button("Show Properties") { appState.showProperties() }
+                Button("Detect MP3 Source") { appState.detectMp3Source() }
+                Button("Check Sector Boundary") { appState.checkSectorBoundary() }
+            }
+            .disabled(disabled)
+
+            Menu("More Actions") {
+                Menu("Create Checksum") {
+                    ForEach(ChecksumFormat.allCases) { format in
+                        Button(format.label) {
+                            appState.checksumFormat = format
+                            appState.createChecksumFile()
+                        }
+                    }
+                }
+                .disabled(disabled)
+                Button("Verify Checksum File…") { appState.verifyChecksumFile() }
+                Divider()
+                Button("Create Torrent…") { appState.showTorrentSheet = true }
+                Button("Torrent Info…") { appState.showTorrentInfo() }
+                Button("Verify Against Torrent…") { appState.verifyAgainstTorrent() }
+                Button("Hash Against Dataset…") { appState.hashAgainstDataset() }
+                    .disabled(disabled)
+                Divider()
+                Button("Fix Sector Boundary") { appState.fixSectorBoundary() }
+                    .disabled(disabled)
+                Button("Rewrite Canonical Header") { appState.rewriteCanonicalHeader() }
+                    .disabled(disabled)
+            }
+            .disabled(appState.isBusy)
+
+            Spacer(minLength: 4)
+
+            Text(appState.fileActionScope)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(8)
+    }
+
 }

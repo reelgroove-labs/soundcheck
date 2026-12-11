@@ -30,6 +30,7 @@ public final class AppState: ObservableObject {
     @Published public var isBusy: Bool = false
     @Published var lastResultSummary: String?
     @Published var lastBatchReport: String?
+    @Published private(set) var lastOutputURLs: [URL] = []
     @Published var activeBatchProgress: String?
     @Published var isStoppingBatch = false
     @Published private(set) var canRetryBatch = false
@@ -63,6 +64,35 @@ public final class AppState: ObservableObject {
     var selectedFiles: [AudioFile] {
         let selected = files.filter(\.isSelected)
         return selected.isEmpty ? files : selected
+    }
+
+    var fileActionScope: String {
+        guard !files.isEmpty else { return "No files" }
+        let count = files.filter(\.isSelected).count
+        if count > 0 { return "\(count) selected" }
+        return files.count == 1 ? "1 file" : "All \(files.count) files"
+    }
+
+    func setFileSelected(_ file: AudioFile, to selected: Bool) {
+        guard !isBusy, file.isSelected != selected else { return }
+        objectWillChange.send()
+        file.isSelected = selected
+    }
+
+    func resetOutputLocations() { lastOutputURLs = [] }
+
+    func recordOutput(_ url: URL) {
+        if !lastOutputURLs.contains(url) { lastOutputURLs.append(url) }
+    }
+
+    func revealLastOutputs() {
+        let existing = lastOutputURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else {
+            lastOutputURLs = []
+            lastResultSummary = "The output files are no longer at their saved locations."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(existing)
     }
 
     func addFiles(_ urls: [URL]) {
@@ -114,6 +144,7 @@ public final class AppState: ObservableObject {
         lastResultSummary = nil
         lastBatchReport = nil
         lastBatch = nil
+        lastOutputURLs = []
         canRetryBatch = false
     }
 
@@ -128,6 +159,7 @@ public final class AppState: ObservableObject {
         lastResultSummary = nil
         lastBatchReport = nil
         lastBatch = nil
+        lastOutputURLs = []
         canRetryBatch = false
         activeBatchProgress = label
         appendLog("--- \(label) ---")
@@ -162,6 +194,7 @@ public final class AppState: ObservableObject {
         operation: @escaping (AudioFile) async throws -> String
     ) {
         guard !isBusy, !targetFiles.isEmpty else { return }
+        lastOutputURLs = []
         for file in targetFiles { file.status = .pending }
         startBatch(Batch(label: label, files: targetFiles, operation: operation, finish: finish), targets: targetFiles)
     }

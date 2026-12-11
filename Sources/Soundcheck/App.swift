@@ -1,11 +1,16 @@
 import SwiftUI
 import SoundcheckCore
+import Sparkle
 
 @main
 struct SoundcheckApp: App {
     // Owned here, not inside RootView, so the menu-bar commands below can
     // reach the same live instance the window is showing.
     @StateObject private var appState = AppState()
+
+    private let updaterController = SPUStandardUpdaterController(
+        startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
+    )
 
     private var disabled: Bool { appState.isBusy || appState.files.isEmpty }
 
@@ -27,6 +32,8 @@ struct SoundcheckApp: App {
             // the app does and which external tools it wraps.
             CommandGroup(replacing: .appInfo) {
                 Button("About Soundcheck") { AboutPanel.show() }
+                CheckForUpdatesButton(updater: updaterController.updater)
+                    .disabled(appState.isBusy)
             }
 
             // Mirrors the real Trader's Little Helper's own menu bar
@@ -79,5 +86,19 @@ struct SoundcheckApp: App {
                 Button("Rewrite Canonical Header") { appState.rewriteCanonicalHeader() }.disabled(disabled)
             }
         }
+    }
+}
+
+
+private struct CheckForUpdatesButton: View {
+    let updater: SPUUpdater
+    @State private var canCheckForUpdates = false
+
+    var body: some View {
+        Button("Check for Updates…") { updater.checkForUpdates() }
+            .disabled(!canCheckForUpdates)
+            .onReceive(updater.publisher(for: \.canCheckForUpdates)) {
+                canCheckForUpdates = $0
+            }
     }
 }

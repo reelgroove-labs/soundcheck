@@ -5,13 +5,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/Soundcheck"
+swift build -c release --build-system native
+BIN="$(swift build -c release --build-system native --show-bin-path)/Soundcheck"
 APP="build/Soundcheck.app"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+SPARKLE=".build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$BIN" "$APP/Contents/MacOS/Soundcheck"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/Soundcheck"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # Resources/VERSION is the single source of truth for the app's version —
@@ -34,6 +37,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$VERSION</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>SUFeedURL</key><string>https://raw.githubusercontent.com/reelgroove-labs/soundcheck/main/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>a9o/EzKc2AY/F9Bv8uwspE9sH1XWAQ4NaYNZNO5vlBk=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>© 2026. No warranty.</string>
     <key>CFBundleGetInfoString</key><string>Soundcheck — Lossless Audio Toolkit</string>
@@ -41,5 +50,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 echo "$PWD/$APP"

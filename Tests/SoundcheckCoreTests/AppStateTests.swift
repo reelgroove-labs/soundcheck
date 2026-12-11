@@ -19,6 +19,95 @@ final class AppStateTests: XCTestCase {
         return state
     }
 
+    func testActionScopeUsesTheSameSelectionAsBatchTargets() throws {
+        let dir = try TempDir()
+        let state = AppState()
+        XCTAssertEqual(state.fileActionScope, "No files")
+
+        state.addFiles([dir.file("first.wav")])
+        XCTAssertEqual(state.fileActionScope, "1 file")
+        state.addFiles([dir.file("second.wav")])
+        XCTAssertEqual(state.fileActionScope, "All 2 files")
+        XCTAssertEqual(state.selectedFiles, state.files)
+
+        state.setFileSelected(state.files[1], to: true)
+        XCTAssertEqual(state.fileActionScope, "1 selected")
+        XCTAssertEqual(state.selectedFiles, [state.files[1]])
+
+        state.isBusy = true
+        state.setFileSelected(state.files[0], to: true)
+        XCTAssertEqual(state.selectedFiles, [state.files[1]])
+        state.isBusy = false
+        state.setFileSelected(state.files[1], to: false)
+        XCTAssertEqual(state.fileActionScope, "All 2 files")
+    }
+
+    func testOutputLocationsSurviveRetryAndClearForTheNextOperation() async throws {
+        let dir = try TempDir()
+        let state = stateWith([dir.file("first.wav"), dir.file("second.wav")])
+        let first = dir.file("first.flac")
+        let second = dir.file("second.flac")
+        var attemptedSecond = false
+        state.run("Encode", over: state.files) { [weak state] file in
+            if file.fileName == "second.wav", !attemptedSecond {
+                attemptedSecond = true
+                try await Task.sleep(for: .seconds(30))
+            }
+            state?.recordOutput(file.fileName == "first.wav" ? first : second)
+            return "OK"
+        }
+        for _ in 0..<100 where !attemptedSecond {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(attemptedSecond)
+        state.stopBatch()
+        try await settle(state)
+        XCTAssertEqual(state.lastOutputURLs, [first])
+
+        state.retryLastBatch()
+        try await settle(state)
+        XCTAssertEqual(state.lastOutputURLs, [first, second])
+        state.run("Check", over: state.files) { _ in "OK" }
+        try await settle(state)
+        XCTAssertTrue(state.lastOutputURLs.isEmpty)
+
+        state.recordOutput(first)
+        state.clearAll()
+        XCTAssertTrue(state.lastOutputURLs.isEmpty)
+    }
+
+    func testBatchOfSelectedFilesWritesOnlyThoseFilesAcrossTwoFolders() async throws {
+        _ = try TestTools.require(.flac)
+        let a = try TempDir()
+        let b = try TempDir()
+        let original = WavFixture.sine()
+        let files = (0..<32).map { index in
+            (index % 2 == 0 ? a : b).file("track-\(index).wav")
+        }
+        for file in files { try original.write(to: file) }
+
+        let state = AppState()
+        state.addFiles(files)
+        for (index, file) in state.files.enumerated() where index % 4 < 2 {
+            state.setFileSelected(file, to: true)
+        }
+        XCTAssertEqual(state.fileActionScope, "16 selected")
+        XCTAssertTrue(state.encodeFiles(options: EncodeOptions(
+            target: .flac(compressionLevel: 5), outputMode: .sameAsSource
+        )))
+        try await settle(state)
+
+        XCTAssertEqual(state.lastResultSummary, "Encode: 16 succeeded, 0 skipped, 0 failed")
+        let outputs = files.enumerated().filter { $0.offset % 4 < 2 }.map { pair in
+            let input = pair.element
+            return input.deletingLastPathComponent().appendingPathComponent("Soundcheck Output")
+                .appendingPathComponent(input.deletingPathExtension().lastPathComponent + ".flac")
+        }
+        XCTAssertEqual(Set(state.lastOutputURLs), Set(outputs))
+        for output in outputs { XCTAssertTrue(FileManager.default.fileExists(atPath: output.path)) }
+        for file in files { XCTAssertEqual(try Data(contentsOf: file), original) }
+    }
+
     func testStopKeepsCompletedFilesAndRetryOnlyRunsRemainingFiles() async throws {
         let dir = try TempDir()
         let state = stateWith([dir.file("first.flac"), dir.file("second.flac"), dir.file("third.flac")])
@@ -129,6 +218,10 @@ final class AppStateTests: XCTestCase {
         try await settle(state)
 
         XCTAssertEqual(state.lastResultSummary, "Encode: 2 succeeded, 0 skipped, 0 failed")
+        let expectedOutputs = [a, b].flatMap { dir in
+            [dir.file("Soundcheck Output/track.flac"), dir.file("Soundcheck Output/checksum.md5")]
+        }
+        XCTAssertEqual(Set(state.lastOutputURLs), Set(expectedOutputs))
         for dir in [a, b] {
             let sum = dir.file("Soundcheck Output/checksum.md5")
             XCTAssertTrue(FileManager.default.fileExists(atPath: sum.path),
