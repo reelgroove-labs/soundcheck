@@ -1,0 +1,18 @@
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>Soundcheck updates</title>
+    <link>https://github.com/reelgroove-labs/soundcheck</link>
+    <description>Signed releases of Soundcheck for macOS.</description>
+    <item>
+      <title>Soundcheck 1.1.2</title>
+      <link>https://github.com/reelgroove-labs/soundcheck/releases/tag/1.1.2</link>
+      <description>&lt;ul&gt;&lt;li&gt;Check for signed Soundcheck updates automatically or from the Soundcheck menu via Sparkle.&lt;/li&gt;&lt;li&gt;Reach Convert, Check, and More Actions directly from the window and see exactly how many files an action targets.&lt;/li&gt;&lt;li&gt;Reveal completed outputs in Finder, including outputs saved to different folders.&lt;/li&gt;&lt;li&gt;Report an inconclusive MP3 source analysis for narrow-band audio such as pure tones.&lt;/li&gt;&lt;/ul&gt;</description>
+      <pubDate>Fri, 11 Dec 2026 07:52:57 +0000</pubDate>
+      <sparkle:version>1.1.2</sparkle:version>
+      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <enclosure url="https://github.com/reelgroove-labs/soundcheck/releases/download/1.1.2/Soundcheck.zip" type="application/octet-stream" length="4082121" sparkle:edSignature="wqxj1JhEIhjLvxzqy1ZQuDEMO9EBGkSvYINA/s9X2qM0crYU8QGF3RTD2tKEkHIJKDb7DDPMfqH39Z5gOH7HAA==" />
+    </item>
+  </channel>
+</rss>
